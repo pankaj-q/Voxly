@@ -34,7 +34,6 @@ final class FlowCoordinator {
     private var isHandsFreeSession = false
     private var isFinishingRelease = false
     private var liveCommittedText = ""
-    private var cachedSounds: [String: NSSound] = [:]
 
     private init() {
         refreshMicrophones()
@@ -434,28 +433,14 @@ final class FlowCoordinator {
     }
 
     private func preloadCueSounds() {
+        SoundEffectManager.shared.preloadAll()
         for name in [settings.startSoundName, settings.stopSoundName, "Morse", "Basso"] {
-            _ = soundInstance(named: name)
+            SoundEffectManager.shared.playCue(named: "", volume: 0)
+            _ = name
         }
-    }
-
-    private func soundInstance(named soundName: String) -> NSSound? {
-        guard soundName != SoundChoice.noneName, !soundName.isEmpty else { return nil }
-        if let existing = cachedSounds[soundName] {
-            return existing
-        }
-        let path = "/System/Library/Sounds/\(soundName).aiff"
-        let sound = NSSound(contentsOfFile: path, byReference: true) ?? NSSound(named: NSSound.Name(soundName))
-        if let sound {
-            cachedSounds[soundName] = sound
-        }
-        return sound
     }
 
     private func playCue(named soundName: String, volume: Float) {
-        guard let sound = soundInstance(named: soundName) else { return }
-        sound.stop()
-        sound.volume = max(0.05, min(1.0, volume))
-        sound.play()
+        SoundEffectManager.shared.playCue(named: soundName, volume: volume)
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SidebarTab: String, CaseIterable, Identifiable {
     case home = "Home"
@@ -30,6 +31,7 @@ final class MainWindowViewModel {
     var newReplacement = ""
     var newIsSnippet = false
     var copiedRecordID: UUID?
+    var showCustomUISounds = false
 }
 
 struct MainWindowView: View {
@@ -70,7 +72,12 @@ struct MainWindowView: View {
 
                 List(SidebarTab.allCases, selection: Binding(
                     get: { viewModel.selectedTab },
-                    set: { viewModel.selectedTab = $0 }
+                    set: { newTab in
+                        if newTab != viewModel.selectedTab {
+                            SoundEffectManager.shared.play(.tabSwitch)
+                        }
+                        viewModel.selectedTab = newTab
+                    }
                 )) { tab in
                     Label {
                         HStack {
@@ -195,6 +202,7 @@ struct MainWindowView: View {
                     }
                     Spacer()
                     Button("Fix Permissions") {
+                        SoundEffectManager.shared.play(.buttonTap)
                         viewModel.selectedTab = .permissions
                     }
                     .buttonStyle(.borderedProminent)
@@ -223,6 +231,7 @@ struct MainWindowView: View {
                     }
                     Spacer()
                     Button("Download Now") {
+                        SoundEffectManager.shared.play(.addOrSuccess)
                         coordinator.transcriptionService.prepareWhisperModel(
                             settings.whisperModel,
                             modelsDir: settings.modelsDirectoryURL
@@ -249,6 +258,7 @@ struct MainWindowView: View {
                 }
                 Spacer()
                 Button {
+                    SoundEffectManager.shared.play(.buttonTap)
                     coordinator.toggleManualRecording()
                 } label: {
                     Label(
@@ -289,6 +299,7 @@ struct MainWindowView: View {
                         .frame(width: 210)
                     if !settings.history.isEmpty {
                         Button("Clear") {
+                            SoundEffectManager.shared.play(.deleteOrClear)
                             settings.clearHistory()
                         }
                         .buttonStyle(.bordered)
@@ -362,6 +373,7 @@ struct MainWindowView: View {
                 Spacer()
 
                 Button {
+                    SoundEffectManager.shared.play(.copyItem)
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(item.finalText, forType: .string)
                     viewModel.copiedRecordID = item.id
@@ -393,7 +405,10 @@ struct MainWindowView: View {
 
             Picker("Backend", selection: Binding(
                 get: { settings.backend },
-                set: { settings.backend = $0 }
+                set: {
+                    SoundEffectManager.shared.play(.optionPicked)
+                    settings.backend = $0
+                }
             )) {
                 ForEach(TranscriptionBackend.allCases) { backend in
                     Text(backend.displayName).tag(backend)
@@ -449,6 +464,7 @@ struct MainWindowView: View {
                             } else {
                                 if isCached {
                                     Button("Load") {
+                                        SoundEffectManager.shared.play(.addOrSuccess)
                                         settings.whisperModel = variant
                                         coordinator.transcriptionService.prepareWhisperModel(
                                             variant,
@@ -457,6 +473,7 @@ struct MainWindowView: View {
                                     }
                                     .buttonStyle(.bordered)
                                     Button(role: .destructive) {
+                                        SoundEffectManager.shared.play(.deleteOrClear)
                                         coordinator.transcriptionService.deleteCachedModel(
                                             variant,
                                             modelsDir: settings.modelsDirectoryURL
@@ -467,6 +484,7 @@ struct MainWindowView: View {
                                     .buttonStyle(.bordered)
                                 } else {
                                     Button("Download") {
+                                        SoundEffectManager.shared.play(.addOrSuccess)
                                         settings.whisperModel = variant
                                         coordinator.transcriptionService.prepareWhisperModel(
                                             variant,
@@ -481,6 +499,7 @@ struct MainWindowView: View {
                         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            SoundEffectManager.shared.play(.optionPicked)
                             settings.whisperModel = variant
                         }
                     }
@@ -524,7 +543,10 @@ struct MainWindowView: View {
                     Spacer()
                     Picker("Language", selection: Binding(
                         get: { settings.languageCode },
-                        set: { settings.languageCode = $0 }
+                        set: {
+                            SoundEffectManager.shared.play(.optionPicked)
+                            settings.languageCode = $0
+                        }
                     )) {
                         Text("English (en)").tag("en")
                         Text("Hinglish (English→EN, Hindi→Hinglish)").tag("hinglish")
@@ -546,6 +568,7 @@ struct MainWindowView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Use Small Multilingual") {
+                            SoundEffectManager.shared.play(.addOrSuccess)
                             settings.whisperModel = .smallMulti
                             coordinator.transcriptionService.prepareWhisperModel(
                                 .smallMulti,
@@ -593,13 +616,17 @@ struct MainWindowView: View {
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
                     .contentShape(Rectangle())
                     .onTapGesture {
+                        SoundEffectManager.shared.play(.optionPicked)
                         settings.cleanupMode = mode
                     }
                 }
 
                 Toggle("Remove filler words (um, uh, erm)", isOn: Binding(
                     get: { settings.removeFillerWords },
-                    set: { settings.removeFillerWords = $0 }
+                    set: {
+                        SoundEffectManager.shared.play(.toggleChanged)
+                        settings.removeFillerWords = $0
+                    }
                 ))
                 .padding(.top, 4)
 
@@ -669,13 +696,20 @@ struct MainWindowView: View {
                 HStack {
                     Toggle("Full phrase snippet (supports multi-line templates)", isOn: Binding(
                         get: { viewModel.newIsSnippet },
-                        set: { viewModel.newIsSnippet = $0 }
+                        set: {
+                            SoundEffectManager.shared.play(.toggleChanged)
+                            viewModel.newIsSnippet = $0
+                        }
                     ))
                     Spacer()
                     Button("Add Entry") {
                         let s = viewModel.newSpoken.trimmingCharacters(in: .whitespacesAndNewlines)
                         let r = viewModel.newReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !s.isEmpty, !r.isEmpty else { return }
+                        guard !s.isEmpty, !r.isEmpty else {
+                            SoundEffectManager.shared.play(.errorAlert)
+                            return
+                        }
+                        SoundEffectManager.shared.play(.addOrSuccess)
                         settings.dictionaryEntries.insert(
                             DictionaryEntry(spoken: s, replacement: r, isSnippet: viewModel.newIsSnippet),
                             at: 0
@@ -713,6 +747,7 @@ struct MainWindowView: View {
                         Spacer()
 
                         Button(role: .destructive) {
+                            SoundEffectManager.shared.play(.deleteOrClear)
                             settings.dictionaryEntries.removeAll { $0.id == entry.id }
                         } label: {
                             Image(systemName: "trash")
@@ -741,6 +776,7 @@ struct MainWindowView: View {
                     Picker("Hotkey", selection: Binding(
                         get: { settings.hotkeyPreset },
                         set: {
+                            SoundEffectManager.shared.play(.optionPicked)
                             settings.hotkeyPreset = $0
                             coordinator.restartHotkeyListener()
                         }
@@ -759,6 +795,7 @@ struct MainWindowView: View {
                     Picker("Trigger", selection: Binding(
                         get: { settings.triggerMode },
                         set: {
+                            SoundEffectManager.shared.play(.optionPicked)
                             settings.triggerMode = $0
                             coordinator.configureHotkey()
                         }
@@ -785,6 +822,7 @@ struct MainWindowView: View {
                     Picker("Microphone", selection: Binding(
                         get: { settings.selectedMicUID },
                         set: {
+                            SoundEffectManager.shared.play(.optionPicked)
                             settings.selectedMicUID = $0
                             coordinator.audioRecorder.prewarm(deviceUID: $0)
                         }
@@ -796,6 +834,7 @@ struct MainWindowView: View {
                     .frame(width: 240)
 
                     Button {
+                        SoundEffectManager.shared.play(.refreshAction)
                         coordinator.refreshMicrophones()
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -814,7 +853,10 @@ struct MainWindowView: View {
                     Spacer()
                     Picker("Recording Sign", selection: Binding(
                         get: { settings.recordingIndicatorStyle },
-                        set: { settings.recordingIndicatorStyle = $0 }
+                        set: {
+                            SoundEffectManager.shared.play(.optionPicked)
+                            settings.recordingIndicatorStyle = $0
+                        }
                     )) {
                         ForEach(RecordingIndicatorStyle.allCases) { style in
                             Text(style.displayName).tag(style)
@@ -823,9 +865,97 @@ struct MainWindowView: View {
                     .frame(width: 240)
                 }
 
-                Toggle("Play press & release sound cues", isOn: Binding(
+                Toggle("Enable UI click sound effects", isOn: Binding(
+                    get: { settings.uiSoundEffectsEnabled },
+                    set: {
+                        settings.uiSoundEffectsEnabled = $0
+                        if $0 {
+                            SoundEffectManager.shared.play(.toggleChanged)
+                        }
+                    }
+                ))
+
+                if settings.uiSoundEffectsEnabled {
+                    DisclosureGroup(
+                        "Customize Sound for Each UI Action",
+                        isExpanded: Binding(
+                            get: { viewModel.showCustomUISounds },
+                            set: {
+                                viewModel.showCustomUISounds = $0
+                                SoundEffectManager.shared.play(.tabSwitch)
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("Choose any Kenney sound, macOS sound, None, or your own audio file.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Reset Defaults") {
+                                    settings.resetUISoundChoices()
+                                    SoundEffectManager.shared.play(.refreshAction)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+
+                            ForEach(AppUISoundEvent.allCases) { event in
+                                let currentChoice = settings.soundChoice(for: event)
+                                HStack(spacing: 8) {
+                                    Text(event.displayName)
+                                        .font(.caption)
+                                        .frame(width: 145, alignment: .leading)
+                                    Spacer()
+                                    Picker(event.displayName, selection: Binding(
+                                        get: { settings.soundChoice(for: event) },
+                                        set: {
+                                            settings.setSoundChoice($0, for: event)
+                                            coordinator.previewSound(named: $0)
+                                        }
+                                    )) {
+                                        ForEach(SoundChoice.choices(includingCustomValue: currentChoice)) { choice in
+                                            Text(choice.displayName).tag(choice.name)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 175)
+
+                                    Button {
+                                        coordinator.previewSound(named: currentChoice)
+                                    } label: {
+                                        Image(systemName: "speaker.wave.2.fill")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Preview sound")
+
+                                    Button {
+                                        if let picked = pickCustomSoundFile() {
+                                            settings.setSoundChoice(picked, for: event)
+                                            coordinator.previewSound(named: picked)
+                                        }
+                                    } label: {
+                                        Image(systemName: "folder")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Choose custom audio file (.wav, .mp3, .aiff, .m4a)")
+                                }
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .padding(10)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                Toggle("Play press & release shortcut sound cues", isOn: Binding(
                     get: { settings.playSoundCues },
-                    set: { settings.playSoundCues = $0 }
+                    set: {
+                        SoundEffectManager.shared.play(.toggleChanged)
+                        settings.playSoundCues = $0
+                    }
                 ))
 
                 if settings.playSoundCues {
@@ -841,11 +971,11 @@ struct MainWindowView: View {
                                     coordinator.previewSound(named: $0)
                                 }
                             )) {
-                                ForEach(SoundChoice.availableSounds) { choice in
+                                ForEach(SoundChoice.choices(includingCustomValue: settings.startSoundName)) { choice in
                                     Text(choice.displayName).tag(choice.name)
                                 }
                             }
-                            .frame(width: 190)
+                            .frame(width: 175)
 
                             Button {
                                 coordinator.previewSound(named: settings.startSoundName)
@@ -854,6 +984,17 @@ struct MainWindowView: View {
                             }
                             .buttonStyle(.bordered)
                             .help("Preview start sound")
+
+                            Button {
+                                if let picked = pickCustomSoundFile() {
+                                    settings.startSoundName = picked
+                                    coordinator.previewSound(named: picked)
+                                }
+                            } label: {
+                                Image(systemName: "folder")
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Choose custom audio file")
                         }
 
                         HStack {
@@ -867,11 +1008,11 @@ struct MainWindowView: View {
                                     coordinator.previewSound(named: $0)
                                 }
                             )) {
-                                ForEach(SoundChoice.availableSounds) { choice in
+                                ForEach(SoundChoice.choices(includingCustomValue: settings.stopSoundName)) { choice in
                                     Text(choice.displayName).tag(choice.name)
                                 }
                             }
-                            .frame(width: 190)
+                            .frame(width: 175)
 
                             Button {
                                 coordinator.previewSound(named: settings.stopSoundName)
@@ -880,6 +1021,17 @@ struct MainWindowView: View {
                             }
                             .buttonStyle(.bordered)
                             .help("Preview release sound")
+
+                            Button {
+                                if let picked = pickCustomSoundFile() {
+                                    settings.stopSoundName = picked
+                                    coordinator.previewSound(named: picked)
+                                }
+                            } label: {
+                                Image(systemName: "folder")
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Choose custom audio file")
                         }
 
                         HStack(spacing: 12) {
@@ -907,22 +1059,34 @@ struct MainWindowView: View {
 
                 Toggle("Live type words into active app while speaking", isOn: Binding(
                     get: { settings.liveStreamInsertion },
-                    set: { settings.liveStreamInsertion = $0 }
+                    set: {
+                        SoundEffectManager.shared.play(.toggleChanged)
+                        settings.liveStreamInsertion = $0
+                    }
                 ))
 
                 Toggle("Restore previous clipboard after pasting", isOn: Binding(
                     get: { settings.restoreClipboard },
-                    set: { settings.restoreClipboard = $0 }
+                    set: {
+                        SoundEffectManager.shared.play(.toggleChanged)
+                        settings.restoreClipboard = $0
+                    }
                 ))
 
                 Toggle("Automatically press Return to send after pasting", isOn: Binding(
                     get: { settings.autoEnterAfterPaste },
-                    set: { settings.autoEnterAfterPaste = $0 }
+                    set: {
+                        SoundEffectManager.shared.play(.toggleChanged)
+                        settings.autoEnterAfterPaste = $0
+                    }
                 ))
 
                 Toggle("Launch Voxly automatically at Mac login", isOn: Binding(
                     get: { coordinator.launchAtLoginEnabled },
-                    set: { coordinator.setLaunchAtLogin($0) }
+                    set: {
+                        SoundEffectManager.shared.play(.toggleChanged)
+                        coordinator.setLaunchAtLogin($0)
+                    }
                 ))
 
                 HStack(spacing: 8) {
@@ -951,15 +1115,18 @@ struct MainWindowView: View {
                     .font(.title2.bold())
                 Spacer()
                 Button("Reveal in Finder") {
+                    SoundEffectManager.shared.play(.buttonTap)
                     coordinator.permissions.revealAppInFinder()
                 }
                 .buttonStyle(.bordered)
                 Button("Refresh") {
+                    SoundEffectManager.shared.play(.refreshAction)
                     coordinator.permissions.refresh()
                     coordinator.restartHotkeyListener()
                 }
                 .buttonStyle(.bordered)
                 Button("Quit & Reopen") {
+                    SoundEffectManager.shared.play(.refreshAction)
                     coordinator.permissions.relaunchApp()
                 }
                 .buttonStyle(.borderedProminent)
@@ -1064,11 +1231,13 @@ struct MainWindowView: View {
                     .foregroundStyle(.green)
             } else {
                 Button("Grant") {
+                    SoundEffectManager.shared.play(.addOrSuccess)
                     onRequest()
                 }
                 .buttonStyle(.borderedProminent)
 
                 Button("System Settings") {
+                    SoundEffectManager.shared.play(.buttonTap)
                     onOpenSettings()
                 }
                 .buttonStyle(.bordered)
@@ -1076,5 +1245,18 @@ struct MainWindowView: View {
         }
         .padding(14)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func pickCustomSoundFile() -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.audio]
+        panel.prompt = "Choose Sound"
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return nil
+        }
+        return "file:\(url.path)"
     }
 }

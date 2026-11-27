@@ -19,6 +19,9 @@ let package = Package(
                 "WhisperKit"
             ],
             path: "Sources/Voxly",
+            resources: [
+                .copy("Resources")
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]

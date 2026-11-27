@@ -15,6 +15,8 @@ final class AppSettings {
         static let languageCode = "wf.languageCode"
         static let selectedMicUID = "wf.selectedMicUID"
         static let playSoundCues = "wf.playSoundCues"
+        static let uiSoundEffectsEnabled = "wf.uiSoundEffectsEnabled"
+        static let uiSoundOverrides = "wf.uiSoundOverrides"
         static let startSoundName = "wf.startSoundName"
         static let stopSoundName = "wf.stopSoundName"
         static let soundVolume = "wf.soundVolume"
@@ -58,6 +60,14 @@ final class AppSettings {
 
     var playSoundCues: Bool {
         didSet { saveValue(playSoundCues, forKey: Keys.playSoundCues) }
+    }
+
+    var uiSoundEffectsEnabled: Bool {
+        didSet { saveValue(uiSoundEffectsEnabled, forKey: Keys.uiSoundEffectsEnabled) }
+    }
+
+    var uiSoundOverrides: [String: String] {
+        didSet { saveValue(uiSoundOverrides, forKey: Keys.uiSoundOverrides) }
     }
 
     var startSoundName: String {
@@ -152,6 +162,8 @@ final class AppSettings {
         self.languageCode = defaults.string(forKey: Keys.languageCode) ?? "en"
         self.selectedMicUID = defaults.string(forKey: Keys.selectedMicUID) ?? "default"
         self.playSoundCues = defaults.object(forKey: Keys.playSoundCues) as? Bool ?? true
+        self.uiSoundEffectsEnabled = defaults.object(forKey: Keys.uiSoundEffectsEnabled) as? Bool ?? true
+        self.uiSoundOverrides = defaults.dictionary(forKey: Keys.uiSoundOverrides) as? [String: String] ?? [:]
         self.startSoundName = defaults.string(forKey: Keys.startSoundName) ?? "Tink"
         self.stopSoundName = defaults.string(forKey: Keys.stopSoundName) ?? "Pop"
         let savedVol = defaults.object(forKey: Keys.soundVolume) as? Double
@@ -183,6 +195,18 @@ final class AppSettings {
         if history.count > 200 {
             history = Array(history.prefix(200))
         }
+    }
+
+    func soundChoice(for event: AppUISoundEvent) -> String {
+        uiSoundOverrides[event.rawValue] ?? event.defaultChoice
+    }
+
+    func setSoundChoice(_ choice: String, for event: AppUISoundEvent) {
+        uiSoundOverrides[event.rawValue] = choice
+    }
+
+    func resetUISoundChoices() {
+        uiSoundOverrides.removeAll()
     }
 
     func clearHistory() {

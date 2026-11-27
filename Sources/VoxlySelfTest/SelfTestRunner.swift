@@ -134,7 +134,27 @@ enum SelfTestRunner {
         let silencePeak = untouchedSilence.map { abs($0) }.max() ?? 1
         check(silencePeak < 0.001, "Expected silence untouched, got: \(silencePeak)")
 
-        print("All 12 VoxlySelfTest checks passed!")
+        // 12. Kenney UI audio assets bundled for all distinct UI events & presets
+        for event in AppUISoundEvent.allCases {
+            check(
+                SoundEffectManager.shared.bundledSoundExists(named: event.defaultResourceFileName),
+                "Missing bundled Kenney sound for \(event): \(event.defaultResourceFileName)"
+            )
+        }
+        for preset in SoundChoice.kenneyPresets {
+            let file = preset.name.replacingOccurrences(of: "kenney:", with: "")
+            check(SoundEffectManager.shared.bundledSoundExists(named: file), "Missing Kenney preset: \(file)")
+        }
+
+        // 13. Custom UI sound override & reset
+        let prevOverrides = settings.uiSoundOverrides
+        defer { settings.uiSoundOverrides = prevOverrides }
+        settings.setSoundChoice("Pop", for: .buttonTap)
+        check(settings.soundChoice(for: .buttonTap) == "Pop", "Override failed")
+        settings.resetUISoundChoices()
+        check(settings.soundChoice(for: .buttonTap) == AppUISoundEvent.buttonTap.defaultChoice, "Reset failed")
+
+        print("All 14 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

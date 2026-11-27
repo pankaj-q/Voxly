@@ -239,11 +239,55 @@ struct SoundChoice: Identifiable, Hashable {
 
     static let noneName = "None"
 
+    static let kenneyPresets: [(name: String, display: String)] = [
+        ("kenney:click_001", "Kenney Click Soft"),
+        ("kenney:click_002", "Kenney Click Crisp"),
+        ("kenney:click_003", "Kenney Click Tap"),
+        ("kenney:click_004", "Kenney Click Light"),
+        ("kenney:tick_001", "Kenney Tick Soft"),
+        ("kenney:tick_002", "Kenney Tick Crisp"),
+        ("kenney:tick_004", "Kenney Tick Deep"),
+        ("kenney:select_001", "Kenney Select Soft"),
+        ("kenney:select_002", "Kenney Select Pop"),
+        ("kenney:select_004", "Kenney Select Bright"),
+        ("kenney:switch_001", "Kenney Switch 1"),
+        ("kenney:switch_002", "Kenney Switch 2"),
+        ("kenney:switch_003", "Kenney Switch 3"),
+        ("kenney:toggle_001", "Kenney Toggle On"),
+        ("kenney:toggle_002", "Kenney Toggle Off"),
+        ("kenney:glass_001", "Kenney Glass 1"),
+        ("kenney:glass_002", "Kenney Glass 2"),
+        ("kenney:glass_004", "Kenney Glass 4"),
+        ("kenney:pluck_001", "Kenney Pluck 1"),
+        ("kenney:pluck_002", "Kenney Pluck 2"),
+        ("kenney:confirmation_002", "Kenney Confirm"),
+        ("kenney:drop_002", "Kenney Drop"),
+        ("kenney:open_001", "Kenney Open"),
+        ("kenney:close_001", "Kenney Close"),
+        ("kenney:back_003", "Kenney Back"),
+        ("kenney:maximize_004", "Kenney Maximize"),
+        ("kenney:bong_001", "Kenney Bong"),
+        ("kenney:error_005", "Kenney Alert")
+    ]
+
+    static func choices(includingCustomValue custom: String? = nil) -> [SoundChoice] {
+        var list = availableSounds
+        if let custom, custom.hasPrefix("file:") {
+            let path = String(custom.dropFirst("file:".count))
+            let filename = URL(fileURLWithPath: path).lastPathComponent
+            list.insert(SoundChoice(name: custom, displayName: "Custom: \(filename)"), at: 1)
+        }
+        return list
+    }
+
     static var availableSounds: [SoundChoice] {
-        let soundsDir = URL(fileURLWithPath: "/System/Library/Sounds", isDirectory: true)
         var choices: [SoundChoice] = [
             SoundChoice(name: noneName, displayName: "None (Silent)")
         ]
+        for item in kenneyPresets {
+            choices.append(SoundChoice(name: item.name, displayName: item.display))
+        }
+        let soundsDir = URL(fileURLWithPath: "/System/Library/Sounds", isDirectory: true)
         if let files = try? FileManager.default.contentsOfDirectory(at: soundsDir, includingPropertiesForKeys: nil) {
             let names = files
                 .filter { $0.pathExtension.lowercased() == "aiff" }

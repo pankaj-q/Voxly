@@ -128,37 +128,44 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleDictation() {
+        SoundEffectManager.shared.play(.buttonTap)
         coordinator.toggleManualRecording()
     }
 
     @objc private func toggleLiveStreaming() {
+        SoundEffectManager.shared.play(.toggleChanged)
         coordinator.settings.liveStreamInsertion.toggle()
     }
 
     @objc private func selectBackend(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let backend = TranscriptionBackend(rawValue: raw) else { return }
+        SoundEffectManager.shared.play(.optionPicked)
         coordinator.settings.backend = backend
     }
 
     @objc private func selectHotkey(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let preset = HotkeyPreset(rawValue: raw) else { return }
+        SoundEffectManager.shared.play(.optionPicked)
         coordinator.settings.hotkeyPreset = preset
         coordinator.restartHotkeyListener()
     }
 
     @objc private func copyHistoryItem(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
+        SoundEffectManager.shared.play(.copyItem)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
 
     @objc private func openMainWindow() {
+        SoundEffectManager.shared.play(.windowOpen)
         onOpenMainWindow()
     }
 
     @objc private func quitApp() {
+        SoundEffectManager.shared.play(.windowClose)
         NSApplication.shared.terminate(nil)
     }
 }

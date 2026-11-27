@@ -74,9 +74,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        SoundEffectManager.shared.play(.windowOpen)
     }
 
     func windowWillClose(_ notification: Notification) {
+        SoundEffectManager.shared.play(.windowClose)
         // Return to clean menu-bar accessory mode when dashboard closes
         DispatchQueue.main.async {
             if self.mainWindow?.isVisible == false {

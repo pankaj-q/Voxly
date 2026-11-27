@@ -47,6 +47,12 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
+# Copy bundled audio assets (Kenney Interface Sounds) into Contents/Resources/Sounds
+if [[ -d "${ROOT_DIR}/Sources/Voxly/Resources/Sounds" ]]; then
+  mkdir -p "${RESOURCES_DIR}/Sounds"
+  cp -R "${ROOT_DIR}/Sources/Voxly/Resources/Sounds/"* "${RESOURCES_DIR}/Sounds/"
+fi
+
 # Generate app icon (.icns) if iconutil is available
 ICON_SCRIPT="${ROOT_DIR}/scripts/generate_icon.swift"
 if [[ -f "$ICON_SCRIPT" ]]; then
