@@ -90,7 +90,19 @@ enum SelfTestRunner {
         let delta2 = TextInserter.computeDelta(from: "Hello wrld", to: "Hello world")
         check(delta2 == TextInserter.LiveDelta(deleteCount: 3, appendText: "orld"), "Delta replace failed: \(delta2)")
 
-        print("All 7 VoxlySelfTest checks passed!")
+        // 8. Auto-send disabled by default & trailing newlines stripped
+        check(AppSettings.shared.autoEnterAfterPaste == false, "autoEnterAfterPaste must default to false")
+        let noNewline = await processor.process(rawText: "hello world\n\n", targetAppName: "ChatGPT", settings: settings)
+        check(!noNewline.hasSuffix("\n"), "Must not end with newline")
+
+        // 9. Wispr-style spoken newlines, scratch-that, and app-aware hints
+        let formatted = processor.applyRuleCleanup("first point new line second point new paragraph closing note", removeFillers: true)
+        check(formatted == "First point\nSecond point\n\nClosing note", "Spoken formatting failed: \(formatted)")
+        let scratched = processor.applyRuleCleanup("send email to bob scratch that send email to alice", removeFillers: true)
+        check(scratched == "Send email to alice", "Scratch-that failed: \(scratched)")
+        check(processor.appStyleHint(for: "OpenCode").contains("Developer"), "App hint failed")
+
+        print("All 9 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-ai") {
             print("Apple Intelligence available: \(TextProcessor.isAppleIntelligenceAvailable)")

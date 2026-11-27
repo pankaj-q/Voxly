@@ -20,8 +20,8 @@ final class AppSettings {
         static let soundVolume = "wf.soundVolume"
         static let recordingIndicatorStyle = "wf.recordingIndicatorStyle"
         static let restoreClipboard = "wf.restoreClipboard"
-        static let liveStreamInsertion = "wf.liveStreamInsertion"
-        static let autoEnterAfterPaste = "wf.autoEnterAfterPaste"
+        static let liveStreamInsertion = "wf.liveStreamMode"
+        static let autoEnterAfterPaste = "wf.autoSendOnPaste"
         static let removeFillerWords = "wf.removeFillerWords"
         static let launchOnboardingShown = "wf.launchOnboardingShown"
         static let cloudLLMBaseURL = "wf.cloudLLMBaseURL"
@@ -160,7 +160,7 @@ final class AppSettings {
             rawValue: defaults.string(forKey: Keys.recordingIndicatorStyle) ?? ""
         ) ?? .waveform5
         self.restoreClipboard = defaults.object(forKey: Keys.restoreClipboard) as? Bool ?? true
-        self.liveStreamInsertion = defaults.object(forKey: Keys.liveStreamInsertion) as? Bool ?? true
+        self.liveStreamInsertion = defaults.object(forKey: Keys.liveStreamInsertion) as? Bool ?? false
         self.autoEnterAfterPaste = defaults.object(forKey: Keys.autoEnterAfterPaste) as? Bool ?? false
         self.removeFillerWords = defaults.object(forKey: Keys.removeFillerWords) as? Bool ?? true
         self.hasCompletedOnboarding = defaults.bool(forKey: Keys.launchOnboardingShown)

@@ -616,20 +616,35 @@ struct MainWindowView: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    TextField("When I say…", text: Binding(
-                        get: { viewModel.newSpoken },
-                        set: { viewModel.newSpoken = $0 }
+                TextField("When I say…", text: Binding(
+                    get: { viewModel.newSpoken },
+                    set: { viewModel.newSpoken = $0 }
+                ))
+                .textFieldStyle(.roundedBorder)
+
+                if viewModel.newIsSnippet {
+                    TextEditor(text: Binding(
+                        get: { viewModel.newReplacement },
+                        set: { viewModel.newReplacement = $0 }
                     ))
-                        .textFieldStyle(.roundedBorder)
+                    .font(.body)
+                    .frame(minHeight: 72, maxHeight: 110)
+                    .padding(4)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
+                    )
+                } else {
                     TextField("Insert instead…", text: Binding(
                         get: { viewModel.newReplacement },
                         set: { viewModel.newReplacement = $0 }
                     ))
-                        .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.roundedBorder)
                 }
+
                 HStack {
-                    Toggle("Full phrase snippet (exact trigger)", isOn: Binding(
+                    Toggle("Full phrase snippet (supports multi-line templates)", isOn: Binding(
                         get: { viewModel.newIsSnippet },
                         set: { viewModel.newIsSnippet = $0 }
                     ))
@@ -877,7 +892,7 @@ struct MainWindowView: View {
                     set: { settings.restoreClipboard = $0 }
                 ))
 
-                Toggle("Automatically press Return after pasting", isOn: Binding(
+                Toggle("Automatically press Return to send after pasting", isOn: Binding(
                     get: { settings.autoEnterAfterPaste },
                     set: { settings.autoEnterAfterPaste = $0 }
                 ))
