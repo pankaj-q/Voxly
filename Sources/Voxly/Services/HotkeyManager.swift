@@ -221,6 +221,9 @@ final class HotkeyManager {
                 } else {
                     handleHotkeyReleased()
                 }
+            } else if !flags.contains(.maskAlternate) {
+                if case .holding = state { handleHotkeyReleased() }
+                else if case .handsFreeLockingRelease = state { handleHotkeyReleased() }
             }
 
         case .rightCommand:
@@ -230,6 +233,9 @@ final class HotkeyManager {
                 } else {
                     handleHotkeyReleased()
                 }
+            } else if !flags.contains(.maskCommand) {
+                if case .holding = state { handleHotkeyReleased() }
+                else if case .handsFreeLockingRelease = state { handleHotkeyReleased() }
             }
 
         case .optionSpace:

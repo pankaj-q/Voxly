@@ -84,6 +84,27 @@ enum SelfTestRunner {
         let highAvgHigh = highBands[18..<24].reduce(0, +) / 6.0
         check(highAvgHigh > highAvgLow, "Expected high-frequency tone to light up high bands (\(highAvgHigh) > \(highAvgLow))")
 
-        print("All 6 VoxlySelfTest checks passed!")
+        // 7. Live delta calculation
+        let delta1 = TextInserter.computeDelta(from: "Hello ", to: "Hello world")
+        check(delta1 == TextInserter.LiveDelta(deleteCount: 0, appendText: "world"), "Delta append failed: \(delta1)")
+        let delta2 = TextInserter.computeDelta(from: "Hello wrld", to: "Hello world")
+        check(delta2 == TextInserter.LiveDelta(deleteCount: 3, appendText: "orld"), "Delta replace failed: \(delta2)")
+
+        print("All 7 VoxlySelfTest checks passed!")
+
+        if CommandLine.arguments.contains("--test-ai") {
+            print("Apple Intelligence available: \(TextProcessor.isAppleIntelligenceAvailable)")
+            let settings = AppSettings.shared
+            let prev = settings.cleanupMode
+            settings.cleanupMode = .appleIntelligence
+            defer { settings.cleanupMode = prev }
+            let t0 = Date()
+            let out = await processor.process(
+                rawText: "um please fix the bug in login actually in signup flow",
+                targetAppName: "Claude",
+                settings: settings
+            )
+            print("AI cleanup in \(String(format: "%.2f", Date().timeIntervalSince(t0)))s: [\(out)]")
+        }
     }
 }

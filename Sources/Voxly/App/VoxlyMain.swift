@@ -35,12 +35,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         coordinator.startup()
 
-        // Show dashboard on first launch or if permissions aren't complete yet
-        let perms = coordinator.permissions.status
-        if !coordinator.settings.hasCompletedOnboarding || !perms.microphone || !perms.accessibility {
+        // Only open dashboard automatically on very first launch; otherwise stay silent in the menu bar
+        if !coordinator.settings.hasCompletedOnboarding {
             coordinator.settings.hasCompletedOnboarding = true
+            coordinator.setLaunchAtLogin(true)
             showMainWindow()
         }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     func applicationWillTerminate(_ notification: Notification) {

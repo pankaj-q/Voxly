@@ -201,6 +201,13 @@ private final class AudioSampleBuffer: @unchecked Sendable {
         return captured
     }
 
+    func snapshotSamples() -> [Float] {
+        lock.lock()
+        let copy = samples
+        lock.unlock()
+        return copy
+    }
+
     func clear() {
         lock.lock()
         samples.removeAll(keepingCapacity: false)
@@ -288,6 +295,10 @@ final class AudioRecorder {
         let duration = startedAt.map { Date().timeIntervalSince($0) } ?? 0
         stopInternal()
         return (bufferStore.drainSamples(), duration)
+    }
+
+    func currentSamplesSnapshot() -> [Float] {
+        bufferStore.snapshotSamples()
     }
 
     func cancelRecording() {

@@ -864,6 +864,11 @@ struct MainWindowView: View {
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                 }
 
+                Toggle("Live type words into active app while speaking", isOn: Binding(
+                    get: { settings.liveStreamInsertion },
+                    set: { settings.liveStreamInsertion = $0 }
+                ))
+
                 Toggle("Restore previous clipboard after pasting", isOn: Binding(
                     get: { settings.restoreClipboard },
                     set: { settings.restoreClipboard = $0 }

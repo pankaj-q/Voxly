@@ -1,6 +1,8 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import Observation
+import os
 import ServiceManagement
 
 @MainActor
@@ -25,10 +27,13 @@ final class FlowCoordinator {
 
     var onPhaseChanged: ((DictationPhase) -> Void)?
 
+    private let logger = Logger(subsystem: "com.pankaj.Voxly", category: "Coordinator")
     private var activeTask: Task<Void, Never>?
+    private var liveStreamTask: Task<Void, Never>?
     private var noticeDismissTask: Task<Void, Never>?
     private var isHandsFreeSession = false
     private var isFinishingRelease = false
+    private var liveCommittedText = ""
 
     private init() {
         refreshMicrophones()
@@ -53,6 +58,7 @@ final class FlowCoordinator {
         refreshMicrophones()
         refreshLaunchAtLoginStatus()
         hotkeyManager.start()
+        logger.info("Voxly started. tapActive=\(self.hotkeyManager.isTapActive, privacy: .public) mic=\(self.permissions.status.microphone, privacy: .public) ax=\(self.permissions.status.accessibility, privacy: .public)")
 
         // Preload WhisperKit model in the background if already cached locally
         if settings.backend == .whisperKit,
@@ -68,6 +74,7 @@ final class FlowCoordinator {
     }
 
     func shutdown() {
+        liveStreamTask?.cancel()
         permissions.stopLivePolling()
         hotkeyManager.stop()
         audioRecorder.cancelRecording()
@@ -120,8 +127,17 @@ final class FlowCoordinator {
 
     func cancelActiveRecording() {
         hotkeyManager.forceResetToIdle()
+        liveStreamTask?.cancel()
+        liveStreamTask = nil
         activeTask?.cancel()
         audioRecorder.cancelRecording()
+        Task {
+            if !liveCommittedText.isEmpty {
+                _ = await textInserter.applyLiveDelta(from: liveCommittedText, to: "")
+                liveCommittedText = ""
+            }
+            textInserter.finishLiveSession(restoreClipboard: settings.restoreClipboard)
+        }
         isHandsFreeSession = false
         isFinishingRelease = false
         if settings.playSoundCues {
@@ -145,8 +161,20 @@ final class FlowCoordinator {
         case .finishRecording:
             finishRecording()
         case .cancelRecording:
+            liveStreamTask?.cancel()
+            liveStreamTask = nil
             activeTask?.cancel()
             audioRecorder.cancelRecording()
+            if !liveCommittedText.isEmpty {
+                let committed = liveCommittedText
+                liveCommittedText = ""
+                Task {
+                    _ = await textInserter.applyLiveDelta(from: committed, to: "")
+                    textInserter.finishLiveSession(restoreClipboard: settings.restoreClipboard)
+                }
+            } else {
+                textInserter.finishLiveSession(restoreClipboard: settings.restoreClipboard)
+            }
             isHandsFreeSession = false
             isFinishingRelease = false
             phase = .idle
@@ -173,6 +201,8 @@ final class FlowCoordinator {
         }
 
         do {
+            liveCommittedText = ""
+            textInserter.beginLiveSession(captureClipboard: settings.restoreClipboard)
             try audioRecorder.startRecording(deviceUID: settings.selectedMicUID)
             isHandsFreeSession = handsFree
             lastError = nil
@@ -180,6 +210,7 @@ final class FlowCoordinator {
             if settings.playSoundCues {
                 playCue(named: settings.startSoundName, volume: Float(settings.soundVolume))
             }
+            startLiveStreamIfEnabled()
         } catch {
             hotkeyManager.forceResetToIdle()
             lastError = error.localizedDescription
@@ -187,11 +218,71 @@ final class FlowCoordinator {
         }
     }
 
+    private func startLiveStreamIfEnabled() {
+        liveStreamTask?.cancel()
+        liveStreamTask = nil
+
+        guard settings.liveStreamInsertion,
+              AXIsProcessTrusted(),
+              settings.backend == .whisperKit,
+              transcriptionService.loadedVariant == settings.whisperModel else {
+            return
+        }
+
+        liveStreamTask = Task { [weak self] in
+            guard let self else { return }
+            // Wait slightly so first words are captured cleanly
+            try? await Task.sleep(for: .milliseconds(750))
+
+            while !Task.isCancelled {
+                guard case .listening = self.phase else { break }
+                let snapshot = self.audioRecorder.currentSamplesSnapshot()
+                if snapshot.count >= 11_200 { // >= 0.7s
+                    do {
+                        let raw = try await self.transcriptionService.transcribe(
+                            samples: snapshot,
+                            settings: self.settings
+                        )
+                        try Task.checkCancellation()
+                        guard case .listening = self.phase else { break }
+
+                        let stabilized = self.stabilizePartialTranscript(raw)
+                        if !stabilized.isEmpty && stabilized != self.liveCommittedText {
+                            let outcome = await self.textInserter.applyLiveDelta(
+                                from: self.liveCommittedText,
+                                to: stabilized,
+                                pressEnterAfter: false
+                            )
+                            if outcome.pasted {
+                                self.liveCommittedText = stabilized
+                            }
+                        }
+                    } catch is CancellationError {
+                        break
+                    } catch {
+                        self.logger.debug("Live stream chunk skipped: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(650))
+            }
+        }
+    }
+
+    private func stabilizePartialTranscript(_ raw: String) -> String {
+        let cleaned = textProcessor.applyRuleCleanup(raw, removeFillers: settings.removeFillerWords)
+        let words = cleaned.split(whereSeparator: \.isWhitespace).map(String.init)
+        // Hold back the very last in-progress word while speaking to avoid backspacing partial syllables
+        guard words.count >= 2 else { return "" }
+        return words.dropLast().joined(separator: " ") + " "
+    }
+
     func finishRecording() {
         guard case .listening = phase, !isFinishingRelease else { return }
         isFinishingRelease = true
 
-        // Play release sound immediately when shortcut key is released
+        liveStreamTask?.cancel()
+        liveStreamTask = nil
+
         if settings.playSoundCues {
             playCue(named: settings.stopSoundName, volume: Float(settings.soundVolume))
         }
@@ -199,19 +290,21 @@ final class FlowCoordinator {
         let targetApp = textInserter.frontmostAppName()
         let backendSnapshot = settings.backend
         let cleanupSnapshot = settings.cleanupMode
+        let committedPrefix = liveCommittedText
 
         activeTask?.cancel()
         activeTask = Task { [weak self] in
             guard let self else { return }
             defer { self.isFinishingRelease = false }
 
-            // Brief tail capture (120ms) so the last syllable isn't clipped on key release
             try? await Task.sleep(for: .milliseconds(120))
             let (samples, duration) = self.audioRecorder.stopRecording()
             self.isHandsFreeSession = false
             self.hotkeyManager.forceResetToIdle()
 
             guard samples.count > 2000, duration >= 0.12 else {
+                self.liveCommittedText = ""
+                self.textInserter.finishLiveSession(restoreClipboard: self.settings.restoreClipboard)
                 self.phase = .idle
                 return
             }
@@ -228,6 +321,11 @@ final class FlowCoordinator {
 
                 let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmedRaw.isEmpty else {
+                    if !committedPrefix.isEmpty {
+                        _ = await self.textInserter.applyLiveDelta(from: committedPrefix, to: "")
+                    }
+                    self.liveCommittedText = ""
+                    self.textInserter.finishLiveSession(restoreClipboard: self.settings.restoreClipboard)
                     self.showNotice("No speech detected", isError: false, duration: 1.5)
                     return
                 }
@@ -245,15 +343,29 @@ final class FlowCoordinator {
                 try Task.checkCancellation()
 
                 guard !finalText.isEmpty else {
+                    self.liveCommittedText = ""
+                    self.textInserter.finishLiveSession(restoreClipboard: self.settings.restoreClipboard)
                     self.phase = .idle
                     return
                 }
 
-                let outcome = await self.textInserter.insertText(
-                    finalText,
-                    restoreClipboard: self.settings.restoreClipboard,
-                    pressEnterAfter: self.settings.autoEnterAfterPaste
-                )
+                let outcome: TextInserter.InsertionOutcome
+                if !committedPrefix.isEmpty {
+                    outcome = await self.textInserter.applyLiveDelta(
+                        from: committedPrefix,
+                        to: finalText,
+                        pressEnterAfter: self.settings.autoEnterAfterPaste
+                    )
+                    self.liveCommittedText = ""
+                    self.textInserter.finishLiveSession(restoreClipboard: self.settings.restoreClipboard)
+                } else {
+                    self.textInserter.finishLiveSession(restoreClipboard: false)
+                    outcome = await self.textInserter.insertText(
+                        finalText,
+                        restoreClipboard: self.settings.restoreClipboard,
+                        pressEnterAfter: self.settings.autoEnterAfterPaste
+                    )
+                }
 
                 let words = finalText.split(whereSeparator: \.isWhitespace).count
                 let record = TranscriptRecord(
@@ -265,6 +377,7 @@ final class FlowCoordinator {
                     backendName: backendSnapshot.displayName
                 )
                 self.settings.addHistoryRecord(record)
+                self.logger.info("Inserted \(words) words into \(outcome.targetAppName, privacy: .public) pasted=\(outcome.pasted, privacy: .public)")
 
                 if outcome.pasted {
                     self.phase = .idle
@@ -276,9 +389,14 @@ final class FlowCoordinator {
                     )
                 }
             } catch is CancellationError {
+                self.liveCommittedText = ""
+                self.textInserter.finishLiveSession(restoreClipboard: self.settings.restoreClipboard)
                 self.phase = .idle
             } catch {
+                self.liveCommittedText = ""
+                self.textInserter.finishLiveSession(restoreClipboard: self.settings.restoreClipboard)
                 self.lastError = error.localizedDescription
+                self.logger.error("Transcription failed: \(error.localizedDescription, privacy: .public)")
                 self.showNotice(error.localizedDescription, isError: true, duration: 3.2)
             }
         }

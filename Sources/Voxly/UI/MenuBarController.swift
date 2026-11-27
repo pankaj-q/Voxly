@@ -63,6 +63,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleItem.target = self
         menu.addItem(toggleItem)
 
+        let liveItem = NSMenuItem(
+            title: "Live Type While Speaking",
+            action: #selector(toggleLiveStreaming),
+            keyEquivalent: ""
+        )
+        liveItem.target = self
+        liveItem.state = coordinator.settings.liveStreamInsertion ? .on : .off
+        menu.addItem(liveItem)
+
         // Backend submenu
         let backendMenu = NSMenu()
         for backend in TranscriptionBackend.allCases {
@@ -120,6 +129,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func toggleDictation() {
         coordinator.toggleManualRecording()
+    }
+
+    @objc private func toggleLiveStreaming() {
+        coordinator.settings.liveStreamInsertion.toggle()
     }
 
     @objc private func selectBackend(_ sender: NSMenuItem) {
