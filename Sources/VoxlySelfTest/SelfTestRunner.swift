@@ -102,7 +102,53 @@ enum SelfTestRunner {
         check(scratched == "Send email to alice", "Scratch-that failed: \(scratched)")
         check(processor.appStyleHint(for: "OpenCode").contains("Developer"), "App hint failed")
 
-        print("All 9 VoxlySelfTest checks passed!")
+        // 10. Devanagari -> Hinglish transliteration (mixed Hindi + English)
+        let hinglish1 = TextProcessor.transliterateDevanagariToHinglish("भाई अभी ये ChatGPT prompt सही कर दो")
+        check(hinglish1 == "bhai abhi ye ChatGPT prompt sahi kar do", "Hinglish 1 failed: \(hinglish1)")
+        let hinglish2 = TextProcessor.transliterateDevanagariToHinglish("मैं आज काम करना चाहता हूँ।")
+        check(hinglish2 == "main aaj kaam karna chahta hoon.", "Hinglish 2 failed: \(hinglish2)")
+
+        let prevLang = settings.languageCode
+        settings.languageCode = "hinglish"
+        defer { settings.languageCode = prevLang }
+        let hinglishProcessed = await processor.process(
+            rawText: "भाई मुझे समझ नहीं आ रहा है",
+            targetAppName: "Claude",
+            settings: settings
+        )
+        check(hinglishProcessed == "Bhai mujhe samajh nahi aa raha hai", "Hinglish process failed: \(hinglishProcessed)")
+
+        let loanwordMixed = TextProcessor.transliterateDevanagariToHinglish("भाई प्लीज चैटजीपीटी कोड फिक्स कर दो")
+        check(loanwordMixed == "bhai please ChatGPT code fix kar do", "Loanword Hinglish failed: \(loanwordMixed)")
+
+        print("All 11 VoxlySelfTest checks passed!")
+
+        if CommandLine.arguments.contains("--test-hinglish-en") {
+            let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")
+            let data = try Data(contentsOf: wavURL)
+            let pcmData = data.dropFirst(44)
+            var floats: [Float] = []
+            floats.reserveCapacity(pcmData.count / 2)
+            pcmData.withUnsafeBytes { raw in
+                let int16s = raw.bindMemory(to: Int16.self)
+                for s in int16s {
+                    floats.append(Float(Int16(littleEndian: s)) / Float(Int16.max))
+                }
+            }
+            let service = TranscriptionService()
+            let prevModel = settings.whisperModel
+            let prevBackend = settings.backend
+            settings.backend = .whisperKit
+            settings.whisperModel = .baseMulti
+            settings.languageCode = "hinglish"
+            defer {
+                settings.whisperModel = prevModel
+                settings.backend = prevBackend
+            }
+            let rawOut = try await service.transcribe(samples: floats, settings: settings)
+            let finalOut = await processor.process(rawText: rawOut, targetAppName: "ChatGPT", settings: settings)
+            print("Hinglish-mode English speech -> raw: [\(rawOut)] final: [\(finalOut)]")
+        }
 
         if CommandLine.arguments.contains("--test-ai") {
             print("Apple Intelligence available: \(TextProcessor.isAppleIntelligenceAvailable)")

@@ -517,22 +517,45 @@ struct MainWindowView: View {
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
             }
 
-            HStack {
-                Text("Spoken Language")
-                    .font(.headline)
-                Spacer()
-                Picker("Language", selection: Binding(
-                    get: { settings.languageCode },
-                    set: { settings.languageCode = $0 }
-                )) {
-                    Text("English (en)").tag("en")
-                    Text("Auto-detect (multilingual)").tag("auto")
-                    Text("Hindi (hi)").tag("hi")
-                    Text("Spanish (es)").tag("es")
-                    Text("French (fr)").tag("fr")
-                    Text("German (de)").tag("de")
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Spoken Language")
+                        .font(.headline)
+                    Spacer()
+                    Picker("Language", selection: Binding(
+                        get: { settings.languageCode },
+                        set: { settings.languageCode = $0 }
+                    )) {
+                        Text("English (en)").tag("en")
+                        Text("Hinglish (English→EN, Hindi→Hinglish)").tag("hinglish")
+                        Text("Auto-detect (multilingual)").tag("auto")
+                        Text("Hindi (hi)").tag("hi")
+                        Text("Spanish (es)").tag("es")
+                        Text("French (fr)").tag("fr")
+                        Text("German (de)").tag("de")
+                    }
+                    .frame(width: 260)
                 }
-                .frame(width: 240)
+
+                if settings.languageCode == "hinglish" && settings.backend == .whisperKit && !settings.whisperModel.isMultilingual {
+                    HStack(spacing: 10) {
+                        Image(systemName: "globe")
+                            .foregroundStyle(.orange)
+                        Text("You selected **Hinglish**, which needs a **Multilingual** model (current model is English-only).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Use Base Multilingual") {
+                            settings.whisperModel = .baseMulti
+                            coordinator.transcriptionService.prepareWhisperModel(
+                                .baseMulti,
+                                modelsDir: settings.modelsDirectoryURL
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
             }
             .padding(14)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))

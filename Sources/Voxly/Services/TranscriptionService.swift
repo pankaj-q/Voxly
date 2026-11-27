@@ -88,9 +88,21 @@ final class TranscriptionService {
                 modelsDir: settings.modelsDirectoryURL
             )
 
-            let language: String? = settings.whisperModel.isMultilingual
-                ? (settings.languageCode == "auto" ? nil : settings.languageCode)
-                : "en"
+            let isAutoOrHinglish = (settings.languageCode == "auto" || settings.languageCode == "hinglish")
+            let language: String?
+            let shouldDetectLanguage: Bool
+            if settings.whisperModel.isMultilingual {
+                if isAutoOrHinglish {
+                    language = nil
+                    shouldDetectLanguage = true
+                } else {
+                    language = settings.languageCode
+                    shouldDetectLanguage = false
+                }
+            } else {
+                language = "en"
+                shouldDetectLanguage = false
+            }
 
             let options = DecodingOptions(
                 verbose: false,
@@ -99,16 +111,41 @@ final class TranscriptionService {
                 temperature: 0.0,
                 usePrefillPrompt: true,
                 usePrefillCache: true,
+                detectLanguage: shouldDetectLanguage,
                 skipSpecialTokens: true,
                 withoutTimestamps: true,
                 suppressBlank: true
             )
 
-            let results = try await kit.transcribe(audioArray: samples, decodeOptions: options)
-            let joined = results
+            var results = try await kit.transcribe(audioArray: samples, decodeOptions: options)
+            var joined = results
                 .map(\.text)
                 .joined(separator: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // If Hinglish mode detected Urdu/Arabic script for spoken Hindi, re-decode forced as Hindi
+            if settings.languageCode == "hinglish",
+               settings.whisperModel.isMultilingual,
+               (results.first?.language == "ur" || Self.containsArabicScript(joined)) {
+                let hiOptions = DecodingOptions(
+                    verbose: false,
+                    task: .transcribe,
+                    language: "hi",
+                    temperature: 0.0,
+                    usePrefillPrompt: true,
+                    usePrefillCache: true,
+                    detectLanguage: false,
+                    skipSpecialTokens: true,
+                    withoutTimestamps: true,
+                    suppressBlank: true
+                )
+                results = try await kit.transcribe(audioArray: samples, decodeOptions: hiOptions)
+                joined = results
+                    .map(\.text)
+                    .joined(separator: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
             return stripWhisperArtifacts(joined)
 
         case .appleSpeech:
@@ -124,12 +161,17 @@ final class TranscriptionService {
                 )
             }
             let wavData = try Self.makeWAVData(from: samples)
+            let apiLanguage: String?
+            switch settings.languageCode {
+            case "auto", "hinglish": apiLanguage = nil
+            default: apiLanguage = settings.languageCode
+            }
             return try await transcribeWithOpenAICompatibleAPI(
                 wavData: wavData,
                 endpoint: URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!,
                 apiKey: key,
                 model: "whisper-large-v3-turbo",
-                language: settings.languageCode == "auto" ? nil : settings.languageCode
+                language: apiLanguage
             )
 
         case .openAI:
@@ -142,12 +184,17 @@ final class TranscriptionService {
                 )
             }
             let wavData = try Self.makeWAVData(from: samples)
+            let apiLanguage: String?
+            switch settings.languageCode {
+            case "auto", "hinglish": apiLanguage = nil
+            default: apiLanguage = settings.languageCode
+            }
             return try await transcribeWithOpenAICompatibleAPI(
                 wavData: wavData,
                 endpoint: URL(string: "https://api.openai.com/v1/audio/transcriptions")!,
                 apiKey: key,
                 model: "gpt-4o-mini-transcribe",
-                language: settings.languageCode == "auto" ? nil : settings.languageCode
+                language: apiLanguage
             )
         }
     }
@@ -261,6 +308,10 @@ final class TranscriptionService {
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static func containsArabicScript(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x0600...0x06FF).contains($0.value) }
+    }
+
     // MARK: - Apple Speech Fallback
 
     private func transcribeWithAppleSpeech(samples: [Float], languageCode: String) async throws -> String {
@@ -276,7 +327,12 @@ final class TranscriptionService {
             }
         }
 
-        let locale = languageCode == "auto" ? Locale.current : Locale(identifier: languageCode)
+        let locale: Locale
+        switch languageCode {
+        case "auto": locale = Locale.current
+        case "hinglish": locale = Locale(identifier: "hi-IN")
+        default: locale = Locale(identifier: languageCode)
+        }
         guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer() else {
             throw NSError(
                 domain: "Voxly.AppleSpeech",

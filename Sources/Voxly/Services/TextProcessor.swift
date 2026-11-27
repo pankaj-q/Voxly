@@ -32,6 +32,12 @@ final class TextProcessor {
 
         var working = trimmed
 
+        // Convert Devanagari / Hindi script into Roman Hinglish when Hinglish mode is active
+        let isHinglish = settings.languageCode == "hinglish"
+        if isHinglish {
+            working = Self.transliterateDevanagariToHinglish(working)
+        }
+
         // 2. Apply cleanup stage
         switch settings.cleanupMode {
         case .off:
@@ -40,7 +46,11 @@ final class TextProcessor {
             working = applyRuleCleanup(working, removeFillers: settings.removeFillerWords)
         case .appleIntelligence:
             let ruleBaseline = applyRuleCleanup(working, removeFillers: settings.removeFillerWords)
-            if let polished = await polishWithAppleIntelligence(ruleBaseline, targetAppName: targetAppName) {
+            if let polished = await polishWithAppleIntelligence(
+                ruleBaseline,
+                targetAppName: targetAppName,
+                isHinglish: isHinglish
+            ) {
                 working = polished
             } else {
                 working = ruleBaseline
@@ -50,12 +60,18 @@ final class TextProcessor {
             if let polished = await polishWithCloudLLM(
                 ruleBaseline,
                 targetAppName: targetAppName,
+                isHinglish: isHinglish,
                 settings: settings
             ) {
                 working = polished
             } else {
                 working = ruleBaseline
             }
+        }
+
+        if isHinglish {
+            // Ensure any stray Devanagari from AI/dictionary is also Romanized
+            working = Self.transliterateDevanagariToHinglish(working)
         }
 
         // 3. Apply personal dictionary replacements (spelling & technical terms)
@@ -143,6 +159,259 @@ final class TextProcessor {
         return "General text field: clean punctuation, capitalization, and clarity."
     }
 
+    // MARK: - Devanagari -> Hinglish (Roman Hindi) Transliterator
+
+    static func transliterateDevanagariToHinglish(_ input: String) -> String {
+        guard input.unicodeScalars.contains(where: isDevanagari) else {
+            return input
+        }
+
+        var output = ""
+        var currentWordScalars: [UnicodeScalar] = []
+
+        func flushWord() {
+            guard !currentWordScalars.isEmpty else { return }
+            let word = String(String.UnicodeScalarView(currentWordScalars))
+            output.append(transliterateDevanagariWord(word))
+            currentWordScalars.removeAll(keepingCapacity: true)
+        }
+
+        for scalar in input.unicodeScalars {
+            if isDevanagariWordChar(scalar) {
+                currentWordScalars.append(scalar)
+            } else {
+                flushWord()
+                if scalar.value == 0x0964 || scalar.value == 0x0965 { // । ॥
+                    output.append(".")
+                } else if (0x0966...0x096F).contains(scalar.value) { // Devanagari digits ०-९
+                    output.append(String(scalar.value - 0x0966))
+                } else {
+                    output.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        flushWord()
+        return output
+    }
+
+    private static func isDevanagari(_ scalar: UnicodeScalar) -> Bool {
+        (0x0900...0x097F).contains(scalar.value)
+    }
+
+    private static func isDevanagariWordChar(_ scalar: UnicodeScalar) -> Bool {
+        isDevanagari(scalar) && scalar.value != 0x0964 && scalar.value != 0x0965 && !(0x0966...0x096F).contains(scalar.value)
+    }
+
+    private static let commonHinglishWords: [String: String] = [
+        "मैं": "main", "में": "mein", "है": "hai", "हैं": "hain",
+        "हूँ": "hoon", "हूं": "hoon", "हो": "ho", "था": "tha", "थे": "the", "थी": "thi",
+        "नहीं": "nahi", "नही": "nahi", "ना": "na", "न": "na",
+        "क्या": "kya", "क्यों": "kyon", "क्योंकि": "kyunki", "कैसे": "kaise",
+        "कौन": "kaun", "कहाँ": "kahan", "कहां": "kahan", "यहाँ": "yahan", "यहां": "yahan",
+        "वहाँ": "wahan", "वहां": "wahan", "जहाँ": "jahan", "जहां": "jahan",
+        "वह": "wo", "वो": "wo", "यह": "ye", "ये": "ye", "वे": "wo",
+        "अभी": "abhi", "तभी": "tabhi", "कभी": "kabhi", "सभी": "sabhi",
+        "सब": "sab", "कुछ": "kuch", "बहुत": "bahut", "ज़्यादा": "zyada", "ज्यादा": "zyada",
+        "अच्छा": "achha", "अच्छे": "achhe", "अच्छी": "achhi", "ठीक": "theek",
+        "भाई": "bhai", "यार": "yaar", "दोस्त": "dost",
+        "और": "aur", "या": "ya", "तो": "to", "भी": "bhi", "ही": "hi",
+        "अगर": "agar", "मगर": "magar", "लेकिन": "lekin", "पर": "par", "कि": "ki",
+        "का": "ka", "की": "ki", "के": "ke", "को": "ko", "से": "se", "ने": "ne",
+        "कर": "kar", "करो": "karo", "करना": "karna", "करनी": "karni", "करने": "karne",
+        "किया": "kiya", "दिया": "diya", "लिया": "liya", "होगा": "hoga", "होगी": "hogi", "होंगे": "honge",
+        "रहा": "raha", "रही": "rahi", "रहे": "rahe",
+        "वाला": "wala", "वाली": "wali", "वाले": "wale",
+        "मुझे": "mujhe", "तुझे": "tujhe", "उसे": "use", "हमें": "hamein", "तुम्हें": "tumhein",
+        "मेरा": "mera", "मेरी": "meri", "मेरे": "mere",
+        "तेरा": "tera", "तेरी": "teri", "तेरे": "tere",
+        "हमारा": "hamara", "तुम्हारा": "tumhara", "अपना": "apna", "अपनी": "apni", "अपने": "apne",
+        "साथ": "saath", "पास": "paas", "बाद": "baad", "पहले": "pehle",
+        "काम": "kaam", "नाम": "naam", "बात": "baat", "समय": "samay", "आज": "aaj", "कल": "kal",
+        "समझ": "samajh", "बोल": "bol", "बोलो": "bolo", "लिख": "likh", "लिखो": "likho",
+        "देख": "dekh", "देखो": "dekho", "सुन": "sun", "सुनो": "suno",
+        "सिर्फ": "sirf", "बस": "bas", "पता": "pata", "चाहिए": "chahiye",
+        "सकता": "sakta", "सकती": "sakti", "सकते": "sakte",
+        "जाएगा": "jayega", "पड़ेगा": "padega", "होता": "hota", "होती": "hoti", "होते": "hote",
+        "गया": "gaya", "गई": "gayi", "गए": "gaye", "आया": "aaya", "आए": "aaye", "आई": "aayi",
+        "हुआ": "hua", "हुई": "hui", "हुए": "hue", "हिंदी": "hindi", "हिन्दी": "hindi",
+        "चाहता": "chahta", "चाहती": "chahti", "चाहते": "chahte",
+        "सही": "sahi", "दो": "do", "देना": "dena", "लेना": "lena", "जाना": "jana", "आना": "aana",
+        // Common English words Whisper sometimes writes in Devanagari during Hindi utterances
+        "प्लीज": "please", "फिक्स": "fix", "कोड": "code", "बग": "bug", "प्रॉम्प्ट": "prompt",
+        "टेस्ट": "test", "ऐप": "app", "फाइल": "file", "बटन": "button", "साउंड": "sound",
+        "चैटजीपीटी": "ChatGPT", "क्लॉड": "Claude", "लॉगिन": "login", "साइनअप": "signup",
+        "सेंड": "send", "पेस्ट": "paste", "डिलीट": "delete", "कॉपी": "copy", "एंटर": "enter",
+        "शॉर्टकट": "shortcut", "रिकॉर्ड": "record", "रिकॉर्डिंग": "recording",
+        "हेल्लो": "hello", "हेलो": "hello", "ओके": "okay", "सॉरी": "sorry",
+        "मैसेज": "message", "ईमेल": "email", "मीटिंग": "meeting", "प्रोजेक्ट": "project",
+        "सर्वर": "server", "डेटाबेस": "database", "द": "the", "इन": "in", "एंड": "and"
+    ]
+
+    private static let independentVowels: [UInt32: String] = [
+        0x0905: "a", 0x0906: "aa", 0x0907: "i", 0x0908: "ee",
+        0x0909: "u", 0x090A: "oo", 0x090B: "ri",
+        0x090F: "e", 0x0910: "ai", 0x0913: "o", 0x0914: "au",
+        0x090D: "e", 0x0911: "o"
+    ]
+
+    private static let matras: [UInt32: String] = [
+        0x093E: "aa", 0x093F: "i", 0x0940: "ee",
+        0x0941: "u", 0x0942: "oo", 0x0943: "ri",
+        0x0947: "e", 0x0948: "ai", 0x094B: "o", 0x094C: "au",
+        0x0945: "e", 0x0949: "o"
+    ]
+
+    private static let consonants: [UInt32: String] = [
+        0x0915: "k", 0x0916: "kh", 0x0917: "g", 0x0918: "gh", 0x0919: "ng",
+        0x091A: "ch", 0x091B: "chh", 0x091C: "j", 0x091D: "jh", 0x091E: "ny",
+        0x091F: "t", 0x0920: "th", 0x0921: "d", 0x0922: "dh", 0x0923: "n",
+        0x0924: "t", 0x0925: "th", 0x0926: "d", 0x0927: "dh", 0x0928: "n",
+        0x092A: "p", 0x092B: "ph", 0x092C: "b", 0x092D: "bh", 0x092E: "m",
+        0x092F: "y", 0x0930: "r", 0x0932: "l", 0x0935: "v",
+        0x0936: "sh", 0x0937: "sh", 0x0938: "s", 0x0939: "h",
+        0x0958: "q", 0x0959: "kh", 0x095A: "gh", 0x095B: "z",
+        0x095C: "d", 0x095D: "dh", 0x095E: "f", 0x095F: "y"
+    ]
+
+    private static let nuktaReplacements: [UInt32: String] = [
+        0x0915: "q", 0x0916: "kh", 0x0917: "gh",
+        0x091C: "z", 0x0921: "d", 0x0922: "dh", 0x092B: "f"
+    ]
+
+    private static func transliterateDevanagariWord(_ word: String) -> String {
+        if let known = commonHinglishWords[word] {
+            return known
+        }
+
+        let scalars = Array(word.unicodeScalars)
+        var result = ""
+        var i = 0
+        let count = scalars.count
+
+        while i < count {
+            let v = scalars[i].value
+
+            // Special conjuncts: क्ष, त्र, ज्ञ
+            if i + 2 < count && scalars[i + 1].value == 0x094D {
+                let c1 = scalars[i].value
+                let c2 = scalars[i + 2].value
+                var conjunct: String?
+                if c1 == 0x0915 && c2 == 0x0937 { conjunct = "ksh" }
+                else if c1 == 0x0924 && c2 == 0x0930 { conjunct = "tr" }
+                else if c1 == 0x091C && c2 == 0x091E { conjunct = "gy" }
+                if let conjunct {
+                    result.append(conjunct)
+                    i += 3
+                    if i < count, let matra = matras[scalars[i].value] {
+                        let atWordEnd = (i == count - 1)
+                        result.append(adjustWordEndMatra(matra, atWordEnd: atWordEnd))
+                        i += 1
+                    } else if i < count && scalars[i].value == 0x094D {
+                        i += 1
+                    } else if i < count {
+                        result.append("a")
+                    }
+                    continue
+                }
+            }
+
+            if let vowel = independentVowels[v] {
+                if v == 0x0908 && i == count - 1 {
+                    result.append("i")
+                } else {
+                    result.append(vowel)
+                }
+                i += 1
+                continue
+            }
+
+            if var baseConsonant = consonants[v] {
+                i += 1
+                // Check nukta (0x093C)
+                if i < count && scalars[i].value == 0x093C {
+                    if let nuktaBase = nuktaReplacements[v] {
+                        baseConsonant = nuktaBase
+                    }
+                    i += 1
+                }
+                result.append(baseConsonant)
+
+                if i < count {
+                    let nextVal = scalars[i].value
+                    if nextVal == 0x094D {
+                        // Halant suppresses inherent 'a'
+                        i += 1
+                    } else if let matra = matras[nextVal] {
+                        let atWordEnd = (i == count - 1) || (i == count - 2 && (scalars[i + 1].value == 0x0902 || scalars[i + 1].value == 0x0901))
+                        result.append(adjustWordEndMatra(matra, atWordEnd: atWordEnd))
+                        i += 1
+                    } else if nextVal == 0x0902 || nextVal == 0x0901 {
+                        // Anusvara/chandrabindu directly on consonant (e.g. बंद, रंग, पसंद)
+                        result.append("a")
+                    } else if shouldInsertInherentSchwa(scalars: scalars, nextIndex: i) {
+                        result.append("a")
+                    }
+                } else if result.count <= 2 && count == 1 {
+                    // Single consonant word
+                    result.append("a")
+                }
+                continue
+            }
+
+            if v == 0x0902 || v == 0x0901 { // Anusvara / Chandrabindu
+                let nextCons = (i + 1 < count) ? scalars[i + 1].value : 0
+                let isLabial = [0x092A, 0x092B, 0x092C, 0x092D, 0x092E].contains(nextCons)
+                result.append(isLabial ? "m" : "n")
+                i += 1
+                continue
+            }
+
+            if v == 0x0903 { // Visarga
+                result.append("h")
+                i += 1
+                continue
+            }
+
+            // Fallback: skip unknown combining marks cleanly
+            i += 1
+        }
+
+        return result
+    }
+
+    private static func adjustWordEndMatra(_ matra: String, atWordEnd: Bool) -> String {
+        guard atWordEnd else { return matra }
+        switch matra {
+        case "aa": return "a"
+        case "ee": return "i"
+        case "oo": return "u"
+        default: return matra
+        }
+    }
+
+    private static func shouldInsertInherentSchwa(scalars: [UnicodeScalar], nextIndex: Int) -> Bool {
+        // Look ahead: if the next character is a consonant that itself carries a matra (e.g. करना, चलना, बोलना),
+        // Hindi drops the preceding schwa unless we are at the very first syllable (nextIndex == 1).
+        let nextIsConsonant = consonants[scalars[nextIndex].value] != nil
+        guard nextIsConsonant else { return false }
+
+        if nextIndex == 1 {
+            // Keep first syllable vowel unless followed by a consonant with a matra AND more syllables,
+            // Wait: in करना (क-र-ना), index 0 (क) -> nextIndex 1 gets 'a' -> 'ka', index 1 (र) -> nextIndex 2 (ना) drops 'a'!
+            return true
+        }
+
+        let afterNextIndex = nextIndex + 1
+        if afterNextIndex < scalars.count {
+            let afterVal = scalars[afterNextIndex].value
+            if matras[afterVal] != nil {
+                // e.g. 'र' before 'ना' in 'करना' -> suppress schwa ('r', not 'ra')
+                return false
+            }
+        }
+        return true
+    }
+
     private func applyDictionary(_ text: String, entries: [DictionaryEntry]) -> String {
         var result = text
         for entry in entries {
@@ -170,13 +439,20 @@ final class TextProcessor {
 
     // MARK: - Apple Intelligence (macOS 26 FoundationModels)
 
-    private func polishWithAppleIntelligence(_ text: String, targetAppName: String) async -> String? {
+    private func polishWithAppleIntelligence(
+        _ text: String,
+        targetAppName: String,
+        isHinglish: Bool
+    ) async -> String? {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             guard SystemLanguageModel.default.availability == .available else {
                 return nil
             }
             let styleHint = appStyleHint(for: targetAppName)
+            let hinglishRule = isHinglish
+                ? "5. If the text is English, keep it in clean English. If it contains Hindi/Hinglish, output natural Roman-script Hinglish (e.g. \"bhai\", \"kar do\", \"samajh nahi aaya\") with English terms in English and never Devanagari."
+                : ""
             let instructions = """
             You are a dictation copyeditor. Clean up the exact dictated text inside <transcript>...</transcript> for "\(targetAppName)" (\(styleHint)).
             Rules:
@@ -184,6 +460,7 @@ final class TextProcessor {
             2. Fix punctuation, capitalization, and remove filler words.
             3. Resolve explicit mid-sentence self-corrections (e.g. "meet at 5, actually 6" -> "meet at 6").
             4. Output ONLY the cleaned transcript text with no tags or explanation.
+            \(hinglishRule)
 
             Example input: <transcript>um please fix the bug in login actually in signup flow</transcript>
             Example output: Please fix the bug in the signup flow.
@@ -212,6 +489,7 @@ final class TextProcessor {
     private func polishWithCloudLLM(
         _ text: String,
         targetAppName: String,
+        isHinglish: Bool,
         settings: AppSettings
     ) async -> String? {
         let key = settings.cloudLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -220,8 +498,11 @@ final class TextProcessor {
         }
 
         let styleHint = appStyleHint(for: targetAppName)
+        let hinglishExtra = isHinglish
+            ? " Ensure the output is written in natural Roman-script Hinglish (Hindi in Latin letters + English words, no Devanagari)."
+            : ""
         let systemPrompt = """
-        You are a silent voice-dictation copyeditor for macOS. Clean up the transcript for "\(targetAppName)" (\(styleHint)). Fix punctuation, remove filler words, resolve spoken self-corrections, and format lists if dictated. Never drop the start of a request, never answer questions, and never add commentary. Return ONLY the cleaned text.
+        You are a silent voice-dictation copyeditor for macOS. Clean up the transcript for "\(targetAppName)" (\(styleHint)). Fix punctuation, remove filler words, resolve spoken self-corrections, and format lists if dictated. Never drop the start of a request, never answer questions, and never add commentary.\(hinglishExtra) Return ONLY the cleaned text.
         """
 
         struct ChatRequest: Encodable {
