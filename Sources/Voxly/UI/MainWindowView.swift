@@ -746,7 +746,10 @@ struct MainWindowView: View {
                     Spacer()
                     Picker("Microphone", selection: Binding(
                         get: { settings.selectedMicUID },
-                        set: { settings.selectedMicUID = $0 }
+                        set: {
+                            settings.selectedMicUID = $0
+                            coordinator.audioRecorder.prewarm(deviceUID: $0)
+                        }
                     )) {
                         ForEach(coordinator.availableMicrophones) { device in
                             Text(device.name).tag(device.id)

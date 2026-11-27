@@ -34,6 +34,7 @@ final class FlowCoordinator {
     private var isHandsFreeSession = false
     private var isFinishingRelease = false
     private var liveCommittedText = ""
+    private var cachedSounds: [String: NSSound] = [:]
 
     private init() {
         refreshMicrophones()
@@ -49,6 +50,9 @@ final class FlowCoordinator {
             if axBecameGranted || inputBecameGranted {
                 self.restartHotkeyListener()
             }
+            if !oldStatus.microphone && newStatus.microphone {
+                self.audioRecorder.prewarm(deviceUID: self.settings.selectedMicUID)
+            }
         }
     }
 
@@ -59,6 +63,12 @@ final class FlowCoordinator {
         refreshLaunchAtLoginStatus()
         hotkeyManager.start()
         logger.info("Voxly started. tapActive=\(self.hotkeyManager.isTapActive, privacy: .public) mic=\(self.permissions.status.microphone, privacy: .public) ax=\(self.permissions.status.accessibility, privacy: .public)")
+
+        // Prewarm audio engine and sound cues so recording starts with minimal latency
+        if permissions.status.microphone {
+            audioRecorder.prewarm(deviceUID: settings.selectedMicUID)
+        }
+        preloadCueSounds()
 
         // Preload WhisperKit model in the background if already cached locally
         if settings.backend == .whisperKit,
@@ -188,8 +198,11 @@ final class FlowCoordinator {
         if isFinishingRelease { return }
 
         noticeDismissTask?.cancel()
-        permissions.refresh()
 
+        // Use cached mic status on the hot path instead of running slow TCC/CGEvent probes on keypress
+        if !permissions.status.microphone {
+            permissions.refresh()
+        }
         guard permissions.status.microphone else {
             hotkeyManager.forceResetToIdle()
             Task {
@@ -203,17 +216,19 @@ final class FlowCoordinator {
 
         do {
             liveCommittedText = ""
-            textInserter.beginLiveSession(captureClipboard: settings.restoreClipboard)
-            try audioRecorder.startRecording(deviceUID: settings.selectedMicUID)
             isHandsFreeSession = handsFree
             lastError = nil
+            // Update HUD & play cached sound immediately, then start prewarmed audio engine
             phase = .listening(handsFree: handsFree)
             if settings.playSoundCues {
                 playCue(named: settings.startSoundName, volume: Float(settings.soundVolume))
             }
+            try audioRecorder.startRecording(deviceUID: settings.selectedMicUID)
+            textInserter.beginLiveSession(captureClipboard: settings.restoreClipboard)
             startLiveStreamIfEnabled()
         } catch {
             hotkeyManager.forceResetToIdle()
+            phase = .idle
             lastError = error.localizedDescription
             showNotice("Mic error: \(error.localizedDescription)", isError: true, duration: 3.0)
         }
@@ -419,15 +434,29 @@ final class FlowCoordinator {
         playCue(named: soundName, volume: Float(settings.soundVolume))
     }
 
-    private func playCue(named soundName: String, volume: Float) {
-        guard soundName != SoundChoice.noneName, !soundName.isEmpty else { return }
-        let path = "/System/Library/Sounds/\(soundName).aiff"
-        if let sound = NSSound(contentsOfFile: path, byReference: true) {
-            sound.volume = max(0.05, min(1.0, volume))
-            sound.play()
-        } else if let named = NSSound(named: NSSound.Name(soundName)) {
-            named.volume = max(0.05, min(1.0, volume))
-            named.play()
+    private func preloadCueSounds() {
+        for name in [settings.startSoundName, settings.stopSoundName, "Morse", "Basso"] {
+            _ = soundInstance(named: name)
         }
+    }
+
+    private func soundInstance(named soundName: String) -> NSSound? {
+        guard soundName != SoundChoice.noneName, !soundName.isEmpty else { return nil }
+        if let existing = cachedSounds[soundName] {
+            return existing
+        }
+        let path = "/System/Library/Sounds/\(soundName).aiff"
+        let sound = NSSound(contentsOfFile: path, byReference: true) ?? NSSound(named: NSSound.Name(soundName))
+        if let sound {
+            cachedSounds[soundName] = sound
+        }
+        return sound
+    }
+
+    private func playCue(named soundName: String, volume: Float) {
+        guard let sound = soundInstance(named: soundName) else { return }
+        sound.stop()
+        sound.volume = max(0.05, min(1.0, volume))
+        sound.play()
     }
 }

@@ -43,7 +43,6 @@ final class FrequencyAnalyzer: @unchecked Sendable {
     }
 
     func computeBands() -> [Float] {
-        // Order samples chronologically from ring buffer
         var windowed = [Float](repeating: 0, count: fftSize)
         if isRingFilled {
             let tailCount = fftSize - ringIndex
@@ -59,7 +58,6 @@ final class FrequencyAnalyzer: @unchecked Sendable {
             }
         }
 
-        // Apply Hann window
         vDSP_vmul(windowed, 1, hannWindow, 1, &windowed, 1, vDSP_Length(fftSize))
 
         let halfN = fftSize / 2
@@ -80,11 +78,9 @@ final class FrequencyAnalyzer: @unchecked Sendable {
             }
         }
 
-        // Normalize FFT magnitudes by N
         var scale = 1.0 / Float(fftSize)
         vDSP_vsmul(magnitudes, 1, &scale, &magnitudes, 1, vDSP_Length(halfN))
 
-        // Map 256 bins (0..8000 Hz at 31.25 Hz/bin) logarithmically into 24 bands (62 Hz .. 7500 Hz)
         let minFreq: Float = 62.5
         let maxFreq: Float = 7500.0
         let binHz: Float = 16000.0 / Float(fftSize)
@@ -107,11 +103,9 @@ final class FrequencyAnalyzer: @unchecked Sendable {
                 }
             }
 
-            // Slight high-frequency tilt (+6 dB/octave approx) so consonants & high tones are clearly visible
             let tilt = 1.0 + (Float(b) / Float(bands - 1)) * 1.4
             let adjusted = peak * tilt
 
-            // Convert to dB and map -58 dB .. -12 dB -> 0.06 .. 1.0
             let db = 20.0 * log10(max(adjusted, 1e-6))
             let normalized = (db + 58.0) / 46.0
             result[b] = min(1.0, max(0.06, normalized))
@@ -124,6 +118,7 @@ final class FrequencyAnalyzer: @unchecked Sendable {
 private final class AudioSampleBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var isCapturing = false
     private let frequencyAnalyzer = FrequencyAnalyzer()
     private var latestBands: [Float] = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
 
@@ -134,16 +129,22 @@ private final class AudioSampleBuffer: @unchecked Sendable {
         interleaved: false
     )!
 
-    func reset(reserveCapacity capacity: Int = 16000 * 30) {
+    func beginCapture(reserveCapacity capacity: Int = 16000 * 30) {
         lock.lock()
         samples.removeAll(keepingCapacity: true)
         samples.reserveCapacity(capacity)
         frequencyAnalyzer.reset()
         latestBands = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
+        isCapturing = true
         lock.unlock()
     }
 
     func appendAndAnalyze(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter, inputSampleRate: Double) {
+        lock.lock()
+        let active = isCapturing
+        lock.unlock()
+        guard active else { return }
+
         let ratio = 16000.0 / inputSampleRate
         let outCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
         guard let convertedBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
@@ -173,12 +174,13 @@ private final class AudioSampleBuffer: @unchecked Sendable {
 
         let chunk = UnsafeBufferPointer(start: channelData, count: count)
         lock.lock()
-        samples.append(contentsOf: chunk)
-        frequencyAnalyzer.pushSamples(chunk)
-        let bands = frequencyAnalyzer.computeBands()
-        for i in 0..<bands.count {
-            // Fast attack, smooth decay
-            latestBands[i] = max(latestBands[i] * 0.55, bands[i])
+        if isCapturing {
+            samples.append(contentsOf: chunk)
+            frequencyAnalyzer.pushSamples(chunk)
+            let bands = frequencyAnalyzer.computeBands()
+            for i in 0..<bands.count {
+                latestBands[i] = max(latestBands[i] * 0.55, bands[i])
+            }
         }
         lock.unlock()
     }
@@ -195,6 +197,7 @@ private final class AudioSampleBuffer: @unchecked Sendable {
 
     func drainSamples() -> [Float] {
         lock.lock()
+        isCapturing = false
         let captured = samples
         samples.removeAll(keepingCapacity: false)
         lock.unlock()
@@ -210,6 +213,7 @@ private final class AudioSampleBuffer: @unchecked Sendable {
 
     func clear() {
         lock.lock()
+        isCapturing = false
         samples.removeAll(keepingCapacity: false)
         frequencyAnalyzer.reset()
         latestBands = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
@@ -226,13 +230,70 @@ final class AudioRecorder {
     private(set) var recordingDuration: TimeInterval = 0
 
     private var engine: AVAudioEngine?
+    private var preparedDeviceUID: String?
+    private var configObserver: NSObjectProtocol?
     private let bufferStore = AudioSampleBuffer()
     private var startedAt: Date?
     private var meterTimer: Timer?
 
-    func startRecording(deviceUID: String = "default") throws {
-        stopInternal()
+    func prewarm(deviceUID: String = "default") {
+        guard !isRecording else { return }
+        if engine != nil && preparedDeviceUID == deviceUID {
+            return
+        }
+        teardownEngine()
+        try? buildAndPrepareEngine(deviceUID: deviceUID)
+    }
 
+    func startRecording(deviceUID: String = "default") throws {
+        stopMeterOnly()
+
+        if engine == nil || preparedDeviceUID != deviceUID {
+            teardownEngine()
+            try buildAndPrepareEngine(deviceUID: deviceUID)
+        }
+
+        bufferStore.beginCapture()
+
+        do {
+            try engine?.start()
+        } catch {
+            // Rebuild once if audio hardware route changed while idle
+            teardownEngine()
+            try buildAndPrepareEngine(deviceUID: deviceUID)
+            bufferStore.beginCapture()
+            try engine?.start()
+        }
+
+        startedAt = Date()
+        recordingDuration = 0
+        isRecording = true
+        waveformBars = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
+        fiveBandLevels = Array(repeating: 0.12, count: 5)
+
+        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickMeter()
+            }
+        }
+    }
+
+    func stopRecording() -> (samples: [Float], duration: TimeInterval) {
+        let duration = startedAt.map { Date().timeIntervalSince($0) } ?? 0
+        stopEngineKeepPrepared()
+        return (bufferStore.drainSamples(), duration)
+    }
+
+    func currentSamplesSnapshot() -> [Float] {
+        bufferStore.snapshotSamples()
+    }
+
+    func cancelRecording() {
+        stopEngineKeepPrepared()
+        bufferStore.clear()
+    }
+
+    private func buildAndPrepareEngine(deviceUID: String) throws {
         let newEngine = AVAudioEngine()
         if deviceUID != "default",
            let device = Self.availableInputDevices().first(where: { $0.id == deviceUID }),
@@ -266,8 +327,6 @@ final class AudioRecorder {
             )
         }
 
-        bufferStore.reset()
-
         let store = bufferStore
         let sampleRate = inputFormat.sampleRate
         inputNode.installTap(onBus: 0, bufferSize: 512, format: inputFormat) { buffer, _ in
@@ -275,49 +334,52 @@ final class AudioRecorder {
         }
 
         newEngine.prepare()
-        try newEngine.start()
-
         engine = newEngine
-        startedAt = Date()
-        recordingDuration = 0
-        isRecording = true
-        waveformBars = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
-        fiveBandLevels = Array(repeating: 0.12, count: 5)
+        preparedDeviceUID = deviceUID
 
-        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: newEngine,
+            queue: .main
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.tickMeter()
+                guard let self, !self.isRecording else { return }
+                let uid = self.preparedDeviceUID ?? "default"
+                self.teardownEngine()
+                try? self.buildAndPrepareEngine(deviceUID: uid)
             }
         }
     }
 
-    func stopRecording() -> (samples: [Float], duration: TimeInterval) {
-        let duration = startedAt.map { Date().timeIntervalSince($0) } ?? 0
-        stopInternal()
-        return (bufferStore.drainSamples(), duration)
+    private func stopEngineKeepPrepared() {
+        stopMeterOnly()
+        engine?.stop()
+        engine?.prepare()
+        isRecording = false
+        startedAt = nil
+        waveformBars = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
+        fiveBandLevels = Array(repeating: 0.12, count: 5)
     }
 
-    func currentSamplesSnapshot() -> [Float] {
-        bufferStore.snapshotSamples()
-    }
-
-    func cancelRecording() {
-        stopInternal()
-        bufferStore.clear()
-    }
-
-    private func stopInternal() {
+    private func stopMeterOnly() {
         meterTimer?.invalidate()
         meterTimer = nil
+    }
+
+    private func teardownEngine() {
+        stopMeterOnly()
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+            self.configObserver = nil
+        }
         if let engine {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
         }
         engine = nil
+        preparedDeviceUID = nil
         isRecording = false
         startedAt = nil
-        waveformBars = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
-        fiveBandLevels = Array(repeating: 0.12, count: 5)
     }
 
     private func tickMeter() {
@@ -331,7 +393,6 @@ final class AudioRecorder {
         }
         waveformBars = smoothed
 
-        // Group 24 FFT bands into 5 distinct low-to-high frequency bars
         let ranges: [Range<Int>] = [0..<4, 4..<9, 9..<14, 14..<19, 19..<24]
         fiveBandLevels = ranges.map { range in
             smoothed[range].max() ?? 0.12
