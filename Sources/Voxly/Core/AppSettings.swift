@@ -94,7 +94,7 @@ final class AppSettings {
         didSet { saveValue(cloudLLMModel, forKey: Keys.cloudLLMModel) }
     }
 
-    // Secrets stored in ~/Library/Application Support/WhisperFlow/secrets.json (0600)
+    // Secrets stored in ~/Library/Application Support/Voxly/secrets.json (0600)
     var groqAPIKey: String = "" { didSet { persistSecrets() } }
     var openAIAPIKey: String = "" { didSet { persistSecrets() } }
     var cloudLLMAPIKey: String = "" { didSet { persistSecrets() } }
@@ -107,8 +107,32 @@ final class AppSettings {
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        self.appSupportDir = base.appendingPathComponent("WhisperFlow", isDirectory: true)
-        try? FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let voxlyDir = base.appendingPathComponent("Voxly", isDirectory: true)
+        let legacyDir = base.appendingPathComponent("WhisperFlow", isDirectory: true)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: voxlyDir.path), fm.fileExists(atPath: legacyDir.path) {
+            try? fm.moveItem(at: legacyDir, to: voxlyDir)
+        }
+        self.appSupportDir = voxlyDir
+        try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+
+        // Carry over legacy com.pankaj.WhisperFlow defaults once if Voxly has no saved settings yet
+        if defaults.string(forKey: Keys.hotkeyPreset) == nil,
+           let legacyDefaults = UserDefaults(suiteName: "com.pankaj.WhisperFlow") {
+            let legacyKeys = [
+                Keys.backend, Keys.whisperModel, Keys.cleanupMode,
+                Keys.hotkeyPreset, Keys.triggerMode, Keys.languageCode,
+                Keys.selectedMicUID, Keys.playSoundCues, Keys.startSoundName,
+                Keys.stopSoundName, Keys.soundVolume, Keys.restoreClipboard,
+                Keys.autoEnterAfterPaste, Keys.removeFillerWords,
+                Keys.cloudLLMBaseURL, Keys.cloudLLMModel
+            ]
+            for key in legacyKeys {
+                if let val = legacyDefaults.object(forKey: key) {
+                    defaults.set(val, forKey: key)
+                }
+            }
+        }
 
         self.backend = TranscriptionBackend(rawValue: defaults.string(forKey: Keys.backend) ?? "") ?? .whisperKit
         self.whisperModel = WhisperModelVariant(rawValue: defaults.string(forKey: Keys.whisperModel) ?? "") ?? .smallEn
@@ -206,7 +230,7 @@ final class AppSettings {
             dictionaryEntries = entries
         } else {
             dictionaryEntries = [
-                DictionaryEntry(spoken: "whisper flow", replacement: "WhisperFlow", isSnippet: false),
+                DictionaryEntry(spoken: "voxly", replacement: "Voxly", isSnippet: false),
                 DictionaryEntry(spoken: "swift ui", replacement: "SwiftUI", isSnippet: false)
             ]
         }

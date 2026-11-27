@@ -1,5 +1,5 @@
 import Foundation
-@testable import WhisperFlowCore
+@testable import VoxlyCore
 
 func check(_ condition: Bool, _ message: String) {
     if !condition {
@@ -36,18 +36,18 @@ enum SelfTestRunner {
         settings.cleanupMode = .rulesOnly
         settings.dictionaryEntries = [
             DictionaryEntry(spoken: "my email", replacement: "pankaj@example.com", isSnippet: true),
-            DictionaryEntry(spoken: "whisper flow", replacement: "WhisperFlow", isSnippet: false)
+            DictionaryEntry(spoken: "voxly app", replacement: "Voxly", isSnippet: false)
         ]
 
         let snippetOut = await processor.process(rawText: "My email.", targetAppName: "Mail", settings: settings)
         check(snippetOut == "pankaj@example.com", "Snippet failed: \(snippetOut)")
 
         let dictOut = await processor.process(
-            rawText: "I am building whisper flow for mac",
+            rawText: "I am building voxly app for mac",
             targetAppName: "Notes",
             settings: settings
         )
-        check(dictOut == "I am building WhisperFlow for mac", "Dictionary failed: \(dictOut)")
+        check(dictOut == "I am building Voxly for mac", "Dictionary failed: \(dictOut)")
 
         // 4. WAV header and sample encoding
         let samples: [Float] = [0.0, 0.5, -0.5, 1.0, -1.0]
@@ -63,38 +63,27 @@ enum SelfTestRunner {
         check(sounds.contains(where: { $0.name == "Tink" }), "Missing Tink sound")
         check(sounds.contains(where: { $0.name == "Pop" }), "Missing Pop sound")
 
-        print("All 5 WhisperFlowSelfTest checks passed!")
-
-        if CommandLine.arguments.contains("--test-whisper") {
-            let wavURL = URL(fileURLWithPath: "/tmp/wf_test_speech.wav")
-            let data = try Data(contentsOf: wavURL)
-            let pcmData = data.dropFirst(44)
-            var floats: [Float] = []
-            floats.reserveCapacity(pcmData.count / 2)
-            pcmData.withUnsafeBytes { raw in
-                let int16s = raw.bindMemory(to: Int16.self)
-                for s in int16s {
-                    floats.append(Float(Int16(littleEndian: s)) / Float(Int16.max))
-                }
-            }
-            let service = TranscriptionService()
-            let settings = AppSettings.shared
-            let prevBackend = settings.backend
-            let prevModel = settings.whisperModel
-            settings.backend = .whisperKit
-            settings.whisperModel = .smallEn
-            defer {
-                settings.backend = prevBackend
-                settings.whisperModel = prevModel
-            }
-            let t0 = Date()
-            let text1 = try await service.transcribe(samples: floats, settings: settings)
-            let dt1 = Date().timeIntervalSince(t0)
-            print("WhisperKit call 1 in \(String(format: "%.2f", dt1))s: [\(text1)]")
-            let t1 = Date()
-            let text2 = try await service.transcribe(samples: floats, settings: settings)
-            let dt2 = Date().timeIntervalSince(t1)
-            print("WhisperKit call 2 in \(String(format: "%.2f", dt2))s: [\(text2)]")
+        // 6. Frequency analyzer separates low vs high frequencies
+        let lowAnalyzer = FrequencyAnalyzer()
+        let lowTone = (0..<512).map { i -> Float in
+            sin(2.0 * Float.pi * 140.0 * Float(i) / 16000.0) * 0.5
         }
+        lowTone.withUnsafeBufferPointer { lowAnalyzer.pushSamples($0) }
+        let lowBands = lowAnalyzer.computeBands()
+        let lowAvgLow = lowBands[0..<6].reduce(0, +) / 6.0
+        let lowAvgHigh = lowBands[18..<24].reduce(0, +) / 6.0
+        check(lowAvgLow > lowAvgHigh, "Expected low-frequency tone to light up low bands (\(lowAvgLow) > \(lowAvgHigh))")
+
+        let highAnalyzer = FrequencyAnalyzer()
+        let highTone = (0..<512).map { i -> Float in
+            sin(2.0 * Float.pi * 4500.0 * Float(i) / 16000.0) * 0.5
+        }
+        highTone.withUnsafeBufferPointer { highAnalyzer.pushSamples($0) }
+        let highBands = highAnalyzer.computeBands()
+        let highAvgLow = highBands[0..<6].reduce(0, +) / 6.0
+        let highAvgHigh = highBands[18..<24].reduce(0, +) / 6.0
+        check(highAvgHigh > highAvgLow, "Expected high-frequency tone to light up high bands (\(highAvgHigh) > \(highAvgLow))")
+
+        print("All 6 VoxlySelfTest checks passed!")
     }
 }

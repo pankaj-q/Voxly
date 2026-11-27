@@ -1,12 +1,131 @@
+import Accelerate
 import AVFoundation
 import CoreAudio
 import Foundation
 import Observation
 
+final class FrequencyAnalyzer: @unchecked Sendable {
+    static let bandCount = 24
+    private let fftSize = 512
+    private let log2n: vDSP_Length = 9 // 2^9 = 512
+    private let fftSetup: FFTSetup
+    private var hannWindow: [Float]
+    private var ringBuffer: [Float]
+    private var ringIndex = 0
+    private var isRingFilled = false
+
+    init() {
+        self.fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))!
+        self.hannWindow = [Float](repeating: 0, count: fftSize)
+        vDSP_hann_window(&hannWindow, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
+        self.ringBuffer = [Float](repeating: 0, count: fftSize)
+    }
+
+    deinit {
+        vDSP_destroy_fftsetup(fftSetup)
+    }
+
+    func reset() {
+        ringBuffer = [Float](repeating: 0, count: fftSize)
+        ringIndex = 0
+        isRingFilled = false
+    }
+
+    func pushSamples(_ newSamples: UnsafeBufferPointer<Float>) {
+        for sample in newSamples {
+            ringBuffer[ringIndex] = sample
+            ringIndex += 1
+            if ringIndex >= fftSize {
+                ringIndex = 0
+                isRingFilled = true
+            }
+        }
+    }
+
+    func computeBands() -> [Float] {
+        // Order samples chronologically from ring buffer
+        var windowed = [Float](repeating: 0, count: fftSize)
+        if isRingFilled {
+            let tailCount = fftSize - ringIndex
+            for i in 0..<tailCount {
+                windowed[i] = ringBuffer[ringIndex + i]
+            }
+            for i in 0..<ringIndex {
+                windowed[tailCount + i] = ringBuffer[i]
+            }
+        } else {
+            for i in 0..<ringIndex {
+                windowed[i] = ringBuffer[i]
+            }
+        }
+
+        // Apply Hann window
+        vDSP_vmul(windowed, 1, hannWindow, 1, &windowed, 1, vDSP_Length(fftSize))
+
+        let halfN = fftSize / 2
+        var realp = [Float](repeating: 0, count: halfN)
+        var imagp = [Float](repeating: 0, count: halfN)
+        var magnitudes = [Float](repeating: 0, count: halfN)
+
+        realp.withUnsafeMutableBufferPointer { realBuf in
+            imagp.withUnsafeMutableBufferPointer { imagBuf in
+                var splitComplex = DSPSplitComplex(realp: realBuf.baseAddress!, imagp: imagBuf.baseAddress!)
+                windowed.withUnsafeBufferPointer { winBuf in
+                    winBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: halfN) { complexPtr in
+                        vDSP_ctoz(complexPtr, 2, &splitComplex, 1, vDSP_Length(halfN))
+                    }
+                }
+                vDSP_fft_zrip(fftSetup, &splitComplex, 1, log2n, FFTDirection(FFT_FORWARD))
+                vDSP_zvabs(&splitComplex, 1, &magnitudes, 1, vDSP_Length(halfN))
+            }
+        }
+
+        // Normalize FFT magnitudes by N
+        var scale = 1.0 / Float(fftSize)
+        vDSP_vsmul(magnitudes, 1, &scale, &magnitudes, 1, vDSP_Length(halfN))
+
+        // Map 256 bins (0..8000 Hz at 31.25 Hz/bin) logarithmically into 24 bands (62 Hz .. 7500 Hz)
+        let minFreq: Float = 62.5
+        let maxFreq: Float = 7500.0
+        let binHz: Float = 16000.0 / Float(fftSize)
+        let bands = Self.bandCount
+        var result = [Float](repeating: 0.06, count: bands)
+
+        for b in 0..<bands {
+            let t0 = Float(b) / Float(bands)
+            let t1 = Float(b + 1) / Float(bands)
+            let f0 = minFreq * pow(maxFreq / minFreq, t0)
+            let f1 = minFreq * pow(maxFreq / minFreq, t1)
+
+            let binStart = max(1, min(halfN - 1, Int(floor(f0 / binHz))))
+            let binEnd = max(binStart, min(halfN - 1, Int(ceil(f1 / binHz))))
+
+            var peak: Float = 0
+            for bin in binStart...binEnd {
+                if magnitudes[bin] > peak {
+                    peak = magnitudes[bin]
+                }
+            }
+
+            // Slight high-frequency tilt (+6 dB/octave approx) so consonants & high tones are clearly visible
+            let tilt = 1.0 + (Float(b) / Float(bands - 1)) * 1.4
+            let adjusted = peak * tilt
+
+            // Convert to dB and map -58 dB .. -12 dB -> 0.06 .. 1.0
+            let db = 20.0 * log10(max(adjusted, 1e-6))
+            let normalized = (db + 58.0) / 46.0
+            result[b] = min(1.0, max(0.06, normalized))
+        }
+
+        return result
+    }
+}
+
 private final class AudioSampleBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []
-    private var latestLevel: Float = 0
+    private let frequencyAnalyzer = FrequencyAnalyzer()
+    private var latestBands: [Float] = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
 
     let targetFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
@@ -19,11 +138,12 @@ private final class AudioSampleBuffer: @unchecked Sendable {
         lock.lock()
         samples.removeAll(keepingCapacity: true)
         samples.reserveCapacity(capacity)
-        latestLevel = 0
+        frequencyAnalyzer.reset()
+        latestBands = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
         lock.unlock()
     }
 
-    func appendAndMeasure(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter, inputSampleRate: Double) {
+    func appendAndAnalyze(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter, inputSampleRate: Double) {
         let ratio = 16000.0 / inputSampleRate
         let outCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
         guard let convertedBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
@@ -51,27 +171,26 @@ private final class AudioSampleBuffer: @unchecked Sendable {
         let count = Int(convertedBuffer.frameLength)
         guard count > 0 else { return }
 
-        var sumSquares: Float = 0
-        for i in 0..<count {
-            let s = channelData[i]
-            sumSquares += s * s
-        }
-        let rms = sqrt(sumSquares / Float(count))
-        let normalized = min(1.0, max(0.05, rms * 14.0))
-
         let chunk = UnsafeBufferPointer(start: channelData, count: count)
         lock.lock()
         samples.append(contentsOf: chunk)
-        latestLevel = max(latestLevel * 0.45, normalized)
+        frequencyAnalyzer.pushSamples(chunk)
+        let bands = frequencyAnalyzer.computeBands()
+        for i in 0..<bands.count {
+            // Fast attack, smooth decay
+            latestBands[i] = max(latestBands[i] * 0.55, bands[i])
+        }
         lock.unlock()
     }
 
-    func consumeLevel() -> Float {
+    func consumeBands() -> [Float] {
         lock.lock()
-        let level = latestLevel
-        latestLevel *= 0.72
+        let snapshot = latestBands
+        for i in 0..<latestBands.count {
+            latestBands[i] = max(0.06, latestBands[i] * 0.80)
+        }
         lock.unlock()
-        return level
+        return snapshot
     }
 
     func drainSamples() -> [Float] {
@@ -85,7 +204,8 @@ private final class AudioSampleBuffer: @unchecked Sendable {
     func clear() {
         lock.lock()
         samples.removeAll(keepingCapacity: false)
-        latestLevel = 0
+        frequencyAnalyzer.reset()
+        latestBands = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
         lock.unlock()
     }
 }
@@ -94,7 +214,7 @@ private final class AudioSampleBuffer: @unchecked Sendable {
 @Observable
 final class AudioRecorder {
     private(set) var isRecording = false
-    private(set) var waveformBars: [Float] = Array(repeating: 0.08, count: 20)
+    private(set) var waveformBars: [Float] = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
     private(set) var recordingDuration: TimeInterval = 0
 
     private var engine: AVAudioEngine?
@@ -124,7 +244,7 @@ final class AudioRecorder {
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw NSError(
-                domain: "WhisperFlow.AudioRecorder",
+                domain: "Voxly.AudioRecorder",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "No active microphone input format available."]
             )
@@ -132,7 +252,7 @@ final class AudioRecorder {
 
         guard let converter = AVAudioConverter(from: inputFormat, to: bufferStore.targetFormat) else {
             throw NSError(
-                domain: "WhisperFlow.AudioRecorder",
+                domain: "Voxly.AudioRecorder",
                 code: -2,
                 userInfo: [NSLocalizedDescriptionKey: "Could not initialize audio format converter."]
             )
@@ -142,8 +262,8 @@ final class AudioRecorder {
 
         let store = bufferStore
         let sampleRate = inputFormat.sampleRate
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
-            store.appendAndMeasure(buffer, converter: converter, inputSampleRate: sampleRate)
+        inputNode.installTap(onBus: 0, bufferSize: 512, format: inputFormat) { buffer, _ in
+            store.appendAndAnalyze(buffer, converter: converter, inputSampleRate: sampleRate)
         }
 
         newEngine.prepare()
@@ -153,7 +273,7 @@ final class AudioRecorder {
         startedAt = Date()
         recordingDuration = 0
         isRecording = true
-        waveformBars = Array(repeating: 0.1, count: 20)
+        waveformBars = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
 
         meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -183,20 +303,20 @@ final class AudioRecorder {
         engine = nil
         isRecording = false
         startedAt = nil
-        waveformBars = Array(repeating: 0.08, count: 20)
+        waveformBars = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
     }
 
     private func tickMeter() {
         if let startedAt {
             recordingDuration = Date().timeIntervalSince(startedAt)
         }
-        let level = bufferStore.consumeLevel()
-
-        var next = waveformBars
-        next.removeFirst()
-        let jitter = Float.random(in: 0.85...1.15)
-        next.append(min(1.0, max(0.08, level * jitter)))
-        waveformBars = next
+        let targetBands = bufferStore.consumeBands()
+        var smoothed = waveformBars
+        for i in 0..<min(smoothed.count, targetBands.count) {
+            // Smooth visual interpolation between frames
+            smoothed[i] = smoothed[i] * 0.35 + targetBands[i] * 0.65
+        }
+        waveformBars = smoothed
     }
 
     // MARK: - CoreAudio Input Enumeration

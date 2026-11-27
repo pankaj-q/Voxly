@@ -57,7 +57,7 @@ struct MainWindowView: View {
                             .foregroundStyle(.white)
                     }
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("WhisperFlow")
+                        Text("Voxly")
                             .font(.system(size: 14, weight: .semibold))
                         Text("Personal Voice Flow")
                             .font(.system(size: 11))
@@ -189,7 +189,7 @@ struct MainWindowView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Permissions needed for full dictation")
                             .font(.headline)
-                        Text("Grant Microphone and Accessibility so WhisperFlow can record and auto-paste into any app.")
+                        Text("Grant Microphone and Accessibility so Voxly can record and auto-paste into any app.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -611,7 +611,7 @@ struct MainWindowView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Personal Dictionary & Snippets")
                 .font(.title2.bold())
-            Text("Fix recurring spellings (e.g. \"whisper flow\" → \"WhisperFlow\") or create voice snippets that expand a spoken phrase into full text.")
+            Text("Fix recurring spellings (e.g. \"voxly\" → \"Voxly\") or create voice snippets that expand a spoken phrase into full text.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
@@ -854,7 +854,7 @@ struct MainWindowView: View {
                     set: { settings.autoEnterAfterPaste = $0 }
                 ))
 
-                Toggle("Launch WhisperFlow automatically at Mac login", isOn: Binding(
+                Toggle("Launch Voxly automatically at Mac login", isOn: Binding(
                     get: { coordinator.launchAtLoginEnabled },
                     set: { coordinator.setLaunchAtLogin($0) }
                 ))
@@ -904,7 +904,7 @@ struct MainWindowView: View {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(.blue)
                         .padding(.top, 2)
-                    Text("If **WhisperFlow** is already toggled ON in System Settings from an earlier build, select it there, click **−** to remove the stale entry, then click **+** and add **\(coordinator.permissions.runningBundlePath)**.")
+                    Text("If **Voxly** is already toggled ON in System Settings from an earlier build, select it there, click **−** to remove the stale entry, then click **+** and add **\(coordinator.permissions.runningBundlePath)**.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

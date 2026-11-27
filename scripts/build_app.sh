@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="WhisperFlow"
-BUNDLE_ID="com.pankaj.WhisperFlow"
+APP_NAME="Voxly"
+BUNDLE_ID="com.pankaj.Voxly"
 BUILD_CONFIG="release"
 INSTALL_TO_APPS=false
 
@@ -92,9 +92,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>WhisperFlow needs microphone access to record your voice and transcribe it into text.</string>
+    <string>Voxly needs microphone access to record your voice and transcribe it into text.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>WhisperFlow can use Apple Speech Recognition as a fast on-device fallback engine.</string>
+    <string>Voxly can use Apple Speech Recognition as a fast on-device fallback engine.</string>
 </dict>
 </plist>
 EOF

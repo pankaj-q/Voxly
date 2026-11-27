@@ -2,43 +2,43 @@
 import PackageDescription
 
 let package = Package(
-    name: "WhisperFlow",
+    name: "Voxly",
     platforms: [
         .macOS(.v15)
     ],
     products: [
-        .executable(name: "WhisperFlow", targets: ["WhisperFlow"])
+        .executable(name: "Voxly", targets: ["Voxly"])
     ],
     dependencies: [
         .package(url: "https://github.com/argmaxinc/WhisperKit.git", from: "0.18.0")
     ],
     targets: [
         .target(
-            name: "WhisperFlowCore",
+            name: "VoxlyCore",
             dependencies: [
                 "WhisperKit"
             ],
-            path: "Sources/WhisperFlow",
+            path: "Sources/Voxly",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
         ),
         .executableTarget(
-            name: "WhisperFlow",
+            name: "Voxly",
             dependencies: [
-                "WhisperFlowCore"
+                "VoxlyCore"
             ],
-            path: "Sources/WhisperFlowApp",
+            path: "Sources/VoxlyApp",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
         ),
         .executableTarget(
-            name: "WhisperFlowSelfTest",
+            name: "VoxlySelfTest",
             dependencies: [
-                "WhisperFlowCore"
+                "VoxlyCore"
             ],
-            path: "Sources/WhisperFlowSelfTest",
+            path: "Sources/VoxlySelfTest",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]

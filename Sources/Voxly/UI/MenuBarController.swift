@@ -30,7 +30,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         default:
             symbolName = "waveform"
         }
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "WhisperFlow")
+        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Voxly")
         image?.isTemplate = true
         button.image = image
     }
@@ -109,11 +109,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let openItem = NSMenuItem(title: "Open WhisperFlow…", action: #selector(openMainWindow), keyEquivalent: ",")
+        let openItem = NSMenuItem(title: "Open Voxly…", action: #selector(openMainWindow), keyEquivalent: ",")
         openItem.target = self
         menu.addItem(openItem)
 
-        let quitItem = NSMenuItem(title: "Quit WhisperFlow", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Voxly", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
     }

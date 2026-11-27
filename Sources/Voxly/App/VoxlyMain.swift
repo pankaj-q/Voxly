@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-public enum WhisperFlowRunner {
+public enum VoxlyRunner {
     @MainActor
     public static func run() {
         let app = NSApplication.shared
@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let rootView = MainWindowView(coordinator: coordinator, viewModel: mainWindowViewModel)
             let hosting = NSHostingController(rootView: rootView)
             let window = NSWindow(contentViewController: hosting)
-            window.title = "WhisperFlow"
+            window.title = "Voxly"
             window.setContentSize(NSSize(width: 840, height: 580))
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.center()

@@ -3,12 +3,20 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-echo "▸ Building and installing WhisperFlow.app to /Applications..."
+echo "▸ Stopping any running Voxly / WhisperFlow instances..."
+pkill -x Voxly >/dev/null 2>&1 || true
+pkill -x WhisperFlow >/dev/null 2>&1 || true
+
+echo "▸ Building and installing Voxly.app to /Applications..."
 "${ROOT_DIR}/scripts/build_app.sh" --install
 
-echo "▸ Restarting WhisperFlow..."
-pkill -x WhisperFlow >/dev/null 2>&1 || true
-sleep 0.4
-open /Applications/WhisperFlow.app
+if [[ -d "/Applications/WhisperFlow.app" ]]; then
+  echo "▸ Removing legacy /Applications/WhisperFlow.app..."
+  rm -rf "/Applications/WhisperFlow.app"
+fi
 
-echo "✓ WhisperFlow is released and running from /Applications/WhisperFlow.app"
+echo "▸ Launching Voxly..."
+sleep 0.4
+open /Applications/Voxly.app
+
+echo "✓ Voxly is released and running from /Applications/Voxly.app"

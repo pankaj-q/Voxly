@@ -118,7 +118,7 @@ final class TranscriptionService {
             let key = settings.groqAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else {
                 throw NSError(
-                    domain: "WhisperFlow.Transcription",
+                    domain: "Voxly.Transcription",
                     code: -2,
                     userInfo: [NSLocalizedDescriptionKey: "Groq API key is missing. Add it in Settings → Engine."]
                 )
@@ -136,7 +136,7 @@ final class TranscriptionService {
             let key = settings.openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else {
                 throw NSError(
-                    domain: "WhisperFlow.Transcription",
+                    domain: "Voxly.Transcription",
                     code: -3,
                     userInfo: [NSLocalizedDescriptionKey: "OpenAI API key is missing. Add it in Settings → Engine."]
                 )
@@ -269,7 +269,7 @@ final class TranscriptionService {
             let granted = await PermissionManager.shared.requestSpeechRecognition()
             guard granted else {
                 throw NSError(
-                    domain: "WhisperFlow.AppleSpeech",
+                    domain: "Voxly.AppleSpeech",
                     code: -1,
                     userInfo: [NSLocalizedDescriptionKey: "Speech Recognition permission is required for Apple Speech."]
                 )
@@ -279,7 +279,7 @@ final class TranscriptionService {
         let locale = languageCode == "auto" ? Locale.current : Locale(identifier: languageCode)
         guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer() else {
             throw NSError(
-                domain: "WhisperFlow.AppleSpeech",
+                domain: "Voxly.AppleSpeech",
                 code: -2,
                 userInfo: [NSLocalizedDescriptionKey: "Apple Speech recognizer is unavailable for this locale."]
             )
@@ -355,7 +355,7 @@ final class TranscriptionService {
         guard (200..<300).contains(http.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
             throw NSError(
-                domain: "WhisperFlow.CloudAPI",
+                domain: "Voxly.CloudAPI",
                 code: http.statusCode,
                 userInfo: [NSLocalizedDescriptionKey: "API error (\(http.statusCode)): \(msg)"]
             )
