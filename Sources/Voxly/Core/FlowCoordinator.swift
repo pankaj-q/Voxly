@@ -247,13 +247,12 @@ final class FlowCoordinator {
 
         liveStreamTask = Task { [weak self] in
             guard let self else { return }
-            // Wait slightly so first words are captured cleanly
-            try? await Task.sleep(for: .milliseconds(750))
+            try? await Task.sleep(for: .milliseconds(1000))
 
             while !Task.isCancelled {
                 guard case .listening = self.phase else { break }
                 let snapshot = self.audioRecorder.currentSamplesSnapshot()
-                if snapshot.count >= 11_200 { // >= 0.7s
+                if snapshot.count >= 17_600 { // >= 1.1s context for cleaner word recognition
                     do {
                         let raw = try await self.transcriptionService.transcribe(
                             samples: snapshot,
@@ -279,7 +278,7 @@ final class FlowCoordinator {
                         self.logger.debug("Live stream chunk skipped: \(error.localizedDescription, privacy: .public)")
                     }
                 }
-                try? await Task.sleep(for: .milliseconds(650))
+                try? await Task.sleep(for: .milliseconds(800))
             }
         }
     }

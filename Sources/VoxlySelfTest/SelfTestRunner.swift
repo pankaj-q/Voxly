@@ -121,7 +121,20 @@ enum SelfTestRunner {
         let loanwordMixed = TextProcessor.transliterateDevanagariToHinglish("भाई प्लीज चैटजीपीटी कोड फिक्स कर दो")
         check(loanwordMixed == "bhai please ChatGPT code fix kar do", "Loanword Hinglish failed: \(loanwordMixed)")
 
-        print("All 11 VoxlySelfTest checks passed!")
+        // 11. Speech normalization boosts quiet mic recordings cleanly without blowing up silence
+        let quietTone = (0..<4800).map { i -> Float in
+            sin(2.0 * Float.pi * 300.0 * Float(i) / 16000.0) * 0.03
+        }
+        let boosted = AudioRecorder.normalizeSpeechAudio(quietTone)
+        let boostedPeak = boosted.map { abs($0) }.max() ?? 0
+        check(boostedPeak > 0.30 && boostedPeak <= 0.95, "Expected boosted peak ~0.36, got: \(boostedPeak)")
+
+        let silence = [Float](repeating: 0.0001, count: 3200)
+        let untouchedSilence = AudioRecorder.normalizeSpeechAudio(silence)
+        let silencePeak = untouchedSilence.map { abs($0) }.max() ?? 1
+        check(silencePeak < 0.001, "Expected silence untouched, got: \(silencePeak)")
+
+        print("All 12 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

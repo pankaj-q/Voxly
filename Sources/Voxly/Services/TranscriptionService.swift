@@ -74,9 +74,13 @@ final class TranscriptionService {
     }
 
     func transcribe(
-        samples: [Float],
+        samples rawSamples: [Float],
         settings: AppSettings
     ) async throws -> String {
+        guard rawSamples.count > 1600 else {
+            return ""
+        }
+        let samples = AudioRecorder.normalizeSpeechAudio(rawSamples)
         guard samples.count > 1600 else {
             return ""
         }

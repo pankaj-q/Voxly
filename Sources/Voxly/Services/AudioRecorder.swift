@@ -230,6 +230,7 @@ final class AudioRecorder {
     private(set) var recordingDuration: TimeInterval = 0
 
     private var engine: AVAudioEngine?
+    private var activeConverter: AVAudioConverter?
     private var preparedDeviceUID: String?
     private var configObserver: NSObjectProtocol?
     private let bufferStore = AudioSampleBuffer()
@@ -253,6 +254,7 @@ final class AudioRecorder {
             try buildAndPrepareEngine(deviceUID: deviceUID)
         }
 
+        activeConverter?.reset()
         bufferStore.beginCapture()
 
         do {
@@ -329,12 +331,13 @@ final class AudioRecorder {
 
         let store = bufferStore
         let sampleRate = inputFormat.sampleRate
-        inputNode.installTap(onBus: 0, bufferSize: 512, format: inputFormat) { buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
             store.appendAndAnalyze(buffer, converter: converter, inputSampleRate: sampleRate)
         }
 
         newEngine.prepare()
         engine = newEngine
+        activeConverter = converter
         preparedDeviceUID = deviceUID
 
         configObserver = NotificationCenter.default.addObserver(
@@ -377,9 +380,52 @@ final class AudioRecorder {
             engine.stop()
         }
         engine = nil
+        activeConverter = nil
         preparedDeviceUID = nil
         isRecording = false
         startedAt = nil
+    }
+
+    static func normalizeSpeechAudio(_ samples: [Float]) -> [Float] {
+        guard !samples.isEmpty else { return samples }
+
+        // Trim leading/trailing dead silence (< 0.0025) while keeping 160ms padding
+        let silenceThresh: Float = 0.0025
+        let padSamples = 2560 // 160ms @ 16kHz
+        var firstSpeech = samples.count
+        var lastSpeech = 0
+        for (idx, s) in samples.enumerated() {
+            if abs(s) > silenceThresh {
+                if firstSpeech == samples.count { firstSpeech = idx }
+                lastSpeech = idx
+            }
+        }
+        guard firstSpeech < samples.count else {
+            return samples
+        }
+
+        let startIdx = max(0, firstSpeech - padSamples)
+        let endIdx = min(samples.count - 1, lastSpeech + padSamples)
+        var trimmed = Array(samples[startIdx...endIdx])
+
+        var peak: Float = 0
+        vDSP_maxmgv(trimmed, 1, &peak, vDSP_Length(trimmed.count))
+
+        var rms: Float = 0
+        vDSP_rmsqv(trimmed, 1, &rms, vDSP_Length(trimmed.count))
+
+        // Boost quiet microphone speech cleanly toward 0.70 peak (max 12x gain so background noise isn't over-amplified)
+        if rms > 0.0012 && peak > 0.005 && peak < 0.65 {
+            var gain = min(12.0, 0.70 / peak)
+            vDSP_vsmul(trimmed, 1, &gain, &trimmed, 1, vDSP_Length(trimmed.count))
+            // Soft-limit any sharp transient spikes
+            for i in 0..<trimmed.count {
+                if trimmed[i] > 0.95 { trimmed[i] = 0.95 }
+                else if trimmed[i] < -0.95 { trimmed[i] = -0.95 }
+            }
+        }
+
+        return trimmed
     }
 
     private func tickMeter() {

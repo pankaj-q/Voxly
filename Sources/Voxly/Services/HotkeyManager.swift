@@ -159,6 +159,11 @@ final class HotkeyManager {
             return Unmanaged.passUnretained(event)
         }
 
+        // Ignore synthetic key events posted by Voxly's own TextInserter
+        if event.getIntegerValueField(.eventSourceUserData) == TextInserter.syntheticEventTag {
+            return Unmanaged.passUnretained(event)
+        }
+
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let flags = event.flags
         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
@@ -205,8 +210,8 @@ final class HotkeyManager {
     private func processModifierChange(keyCode: Int64, flags: CGEventFlags) {
         switch preset {
         case .fnKey:
-            // Globe / Fn key emits secondaryFn flag on Apple keyboards (keyCode 63 or 179)
-            let isFnDown = flags.contains(.maskSecondaryFn)
+            let physicalFnDown = CGEventSource.flagsState(.hidSystemState).contains(.maskSecondaryFn)
+            let isFnDown = flags.contains(.maskSecondaryFn) || physicalFnDown
             let otherMods: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
             if isFnDown && flags.intersection(otherMods).isEmpty {
                 handleHotkeyPressed()
@@ -215,25 +220,27 @@ final class HotkeyManager {
             }
 
         case .rightOption:
+            let physicalRightOptionDown = CGEventSource.keyState(.hidSystemState, key: 61)
             if keyCode == 61 {
-                if flags.contains(.maskAlternate) {
+                if flags.contains(.maskAlternate) || physicalRightOptionDown {
                     handleHotkeyPressed()
                 } else {
                     handleHotkeyReleased()
                 }
-            } else if !flags.contains(.maskAlternate) {
+            } else if !flags.contains(.maskAlternate) && !physicalRightOptionDown {
                 if case .holding = state { handleHotkeyReleased() }
                 else if case .handsFreeLockingRelease = state { handleHotkeyReleased() }
             }
 
         case .rightCommand:
+            let physicalRightCmdDown = CGEventSource.keyState(.hidSystemState, key: 54)
             if keyCode == 54 {
-                if flags.contains(.maskCommand) {
+                if flags.contains(.maskCommand) || physicalRightCmdDown {
                     handleHotkeyPressed()
                 } else {
                     handleHotkeyReleased()
                 }
-            } else if !flags.contains(.maskCommand) {
+            } else if !flags.contains(.maskCommand) && !physicalRightCmdDown {
                 if case .holding = state { handleHotkeyReleased() }
                 else if case .handsFreeLockingRelease = state { handleHotkeyReleased() }
             }

@@ -545,10 +545,10 @@ struct MainWindowView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Use Base Multilingual") {
-                            settings.whisperModel = .baseMulti
+                        Button("Use Small Multilingual") {
+                            settings.whisperModel = .smallMulti
                             coordinator.transcriptionService.prepareWhisperModel(
-                                .baseMulti,
+                                .smallMulti,
                                 modelsDir: settings.modelsDirectoryURL
                             )
                         }

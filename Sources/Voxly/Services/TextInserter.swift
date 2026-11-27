@@ -5,6 +5,8 @@ import Foundation
 
 @MainActor
 final class TextInserter {
+    static let syntheticEventTag: Int64 = 0x564F584C // "VOXL"
+
     struct InsertionOutcome {
         let pasted: Bool
         let targetAppName: String
@@ -167,9 +169,11 @@ final class TextInserter {
         }
         keyDown.flags = flags
         keyUp.flags = flags
-        keyDown.post(tap: .cghidEventTap)
+        keyDown.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+        keyUp.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+        keyDown.post(tap: .cgSessionEventTap)
         try? await Task.sleep(for: .milliseconds(holdMs))
-        keyUp.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cgSessionEventTap)
     }
 
     private func capturePasteboard(_ pasteboard: NSPasteboard) -> PasteboardSnapshot {
