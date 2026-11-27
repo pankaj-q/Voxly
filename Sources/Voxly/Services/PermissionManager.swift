@@ -1,6 +1,7 @@
 import AppKit
 @preconcurrency import ApplicationServices
 import AVFoundation
+import CoreGraphics
 import Foundation
 import Observation
 import Speech
@@ -52,7 +53,9 @@ final class PermissionManager {
         let previous = status
         let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let ax = AXIsProcessTrusted()
-        let inputMon = CGPreflightListenEventAccess()
+        // CGPreflightListenEventAccess caches false in-process after denial until relaunch,
+        // and Accessibility alone also allows CGEvent.tapCreate. Probe live event tap capability too.
+        let inputMon = CGPreflightListenEventAccess() || Self.canCreateListenEventTap()
         let speech = SFSpeechRecognizer.authorizationStatus() == .authorized
         let next = PermissionStatus(
             microphone: mic,
@@ -64,6 +67,25 @@ final class PermissionManager {
             status = next
             onPermissionsChanged?(previous, next)
         }
+    }
+
+    private static func canCreateListenEventTap() -> Bool {
+        let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+        let callback: CGEventTapCallBack = { _, _, event, _ in
+            Unmanaged.passUnretained(event)
+        }
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: nil
+        ) else {
+            return false
+        }
+        CFMachPortInvalidate(tap)
+        return true
     }
 
     func requestMicrophone() async -> Bool {
@@ -100,7 +122,7 @@ final class PermissionManager {
     func requestInputMonitoring() {
         let granted = CGRequestListenEventAccess()
         refresh()
-        if !granted {
+        if !granted && !status.inputMonitoring {
             openInputMonitoringSettings()
         }
     }
@@ -130,6 +152,17 @@ final class PermissionManager {
 
     func revealAppInFinder() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
+    func relaunchApp() {
+        let bundleURL = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     func openMicrophoneSettings() {

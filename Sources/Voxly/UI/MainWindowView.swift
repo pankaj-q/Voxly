@@ -909,7 +909,7 @@ struct MainWindowView: View {
                 Text("macOS Permissions")
                     .font(.title2.bold())
                 Spacer()
-                Button("Reveal App in Finder") {
+                Button("Reveal in Finder") {
                     coordinator.permissions.revealAppInFinder()
                 }
                 .buttonStyle(.bordered)
@@ -918,9 +918,13 @@ struct MainWindowView: View {
                     coordinator.restartHotkeyListener()
                 }
                 .buttonStyle(.bordered)
+                Button("Quit & Reopen") {
+                    coordinator.permissions.relaunchApp()
+                }
+                .buttonStyle(.borderedProminent)
             }
 
-            Text("Running from: **\(coordinator.permissions.runningBundlePath)**. Status updates automatically as soon as you toggle permissions in System Settings.")
+            Text("Running from: **\(coordinator.permissions.runningBundlePath)**. Global Hotkey Tap: **\(coordinator.hotkeyManager.isTapActive ? "Active" : "Waiting for Permission")**.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
@@ -929,7 +933,7 @@ struct MainWindowView: View {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(.blue)
                         .padding(.top, 2)
-                    Text("If **Voxly** is already toggled ON in System Settings from an earlier build, select it there, click **−** to remove the stale entry, then click **+** and add **\(coordinator.permissions.runningBundlePath)**.")
+                    Text("If **Voxly** is already toggled ON in System Settings, macOS may still hold an older build's signature. Click **−** to remove the old entry there, click **+** to add **\(coordinator.permissions.runningBundlePath)**, then click **Quit & Reopen** above.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

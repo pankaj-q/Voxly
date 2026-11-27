@@ -112,6 +112,7 @@ final class FlowCoordinator {
         configureHotkey()
         hotkeyManager.start()
         permissions.refresh()
+        logger.info("Hotkey restarted. tapActive=\(self.hotkeyManager.isTapActive, privacy: .public) ax=\(self.permissions.status.accessibility, privacy: .public)")
     }
 
     func toggleManualRecording() {
