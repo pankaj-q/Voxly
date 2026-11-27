@@ -162,6 +162,30 @@ enum RecordingTriggerMode: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum RecordingIndicatorStyle: String, CaseIterable, Codable, Identifiable {
+    case waveform5
+    case glowingOrb
+    case pulseBar
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .waveform5: return "5-Bar Waveform"
+        case .glowingOrb: return "Glowing Orb"
+        case .pulseBar: return "Glowing Bar"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .waveform5: return "5 frequency-reactive glowing bars (low to high)"
+        case .glowingOrb: return "Luminous pulsing orb that reacts to your voice"
+        case .pulseBar: return "Minimal glowing horizontal light bar"
+        }
+    }
+}
+
 enum DictationPhase: Equatable {
     case idle
     case listening(handsFree: Bool)

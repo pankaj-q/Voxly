@@ -18,6 +18,7 @@ final class AppSettings {
         static let startSoundName = "wf.startSoundName"
         static let stopSoundName = "wf.stopSoundName"
         static let soundVolume = "wf.soundVolume"
+        static let recordingIndicatorStyle = "wf.recordingIndicatorStyle"
         static let restoreClipboard = "wf.restoreClipboard"
         static let autoEnterAfterPaste = "wf.autoEnterAfterPaste"
         static let removeFillerWords = "wf.removeFillerWords"
@@ -68,6 +69,10 @@ final class AppSettings {
 
     var soundVolume: Double {
         didSet { saveValue(soundVolume, forKey: Keys.soundVolume) }
+    }
+
+    var recordingIndicatorStyle: RecordingIndicatorStyle {
+        didSet { saveValue(recordingIndicatorStyle.rawValue, forKey: Keys.recordingIndicatorStyle) }
     }
 
     var restoreClipboard: Bool {
@@ -123,8 +128,8 @@ final class AppSettings {
                 Keys.backend, Keys.whisperModel, Keys.cleanupMode,
                 Keys.hotkeyPreset, Keys.triggerMode, Keys.languageCode,
                 Keys.selectedMicUID, Keys.playSoundCues, Keys.startSoundName,
-                Keys.stopSoundName, Keys.soundVolume, Keys.restoreClipboard,
-                Keys.autoEnterAfterPaste, Keys.removeFillerWords,
+                Keys.stopSoundName, Keys.soundVolume, Keys.recordingIndicatorStyle,
+                Keys.restoreClipboard, Keys.autoEnterAfterPaste, Keys.removeFillerWords,
                 Keys.cloudLLMBaseURL, Keys.cloudLLMModel
             ]
             for key in legacyKeys {
@@ -146,6 +151,9 @@ final class AppSettings {
         self.stopSoundName = defaults.string(forKey: Keys.stopSoundName) ?? "Pop"
         let savedVol = defaults.object(forKey: Keys.soundVolume) as? Double
         self.soundVolume = savedVol ?? 0.75
+        self.recordingIndicatorStyle = RecordingIndicatorStyle(
+            rawValue: defaults.string(forKey: Keys.recordingIndicatorStyle) ?? ""
+        ) ?? .waveform5
         self.restoreClipboard = defaults.object(forKey: Keys.restoreClipboard) as? Bool ?? true
         self.autoEnterAfterPaste = defaults.object(forKey: Keys.autoEnterAfterPaste) as? Bool ?? false
         self.removeFillerWords = defaults.object(forKey: Keys.removeFillerWords) as? Bool ?? true

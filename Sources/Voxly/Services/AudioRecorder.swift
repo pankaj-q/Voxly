@@ -215,6 +215,7 @@ private final class AudioSampleBuffer: @unchecked Sendable {
 final class AudioRecorder {
     private(set) var isRecording = false
     private(set) var waveformBars: [Float] = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
+    private(set) var fiveBandLevels: [Float] = Array(repeating: 0.12, count: 5)
     private(set) var recordingDuration: TimeInterval = 0
 
     private var engine: AVAudioEngine?
@@ -274,6 +275,7 @@ final class AudioRecorder {
         recordingDuration = 0
         isRecording = true
         waveformBars = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
+        fiveBandLevels = Array(repeating: 0.12, count: 5)
 
         meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -304,6 +306,7 @@ final class AudioRecorder {
         isRecording = false
         startedAt = nil
         waveformBars = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
+        fiveBandLevels = Array(repeating: 0.12, count: 5)
     }
 
     private func tickMeter() {
@@ -313,10 +316,15 @@ final class AudioRecorder {
         let targetBands = bufferStore.consumeBands()
         var smoothed = waveformBars
         for i in 0..<min(smoothed.count, targetBands.count) {
-            // Smooth visual interpolation between frames
             smoothed[i] = smoothed[i] * 0.35 + targetBands[i] * 0.65
         }
         waveformBars = smoothed
+
+        // Group 24 FFT bands into 5 distinct low-to-high frequency bars
+        let ranges: [Range<Int>] = [0..<4, 4..<9, 9..<14, 14..<19, 19..<24]
+        fiveBandLevels = ranges.map { range in
+            smoothed[range].max() ?? 0.12
+        }
     }
 
     // MARK: - CoreAudio Input Enumeration

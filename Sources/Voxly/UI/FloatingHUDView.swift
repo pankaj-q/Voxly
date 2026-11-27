@@ -10,7 +10,7 @@ struct FloatingHUDView: View {
                 EmptyView()
 
             case .listening(let handsFree):
-                waveformCard(handsFree: handsFree)
+                listeningCard(handsFree: handsFree)
 
             case .transcribing, .polishing:
                 transcribingCard
@@ -23,30 +23,79 @@ struct FloatingHUDView: View {
         .animation(.spring(response: 0.22, dampingFraction: 0.85), value: coordinator.phase)
     }
 
-    private func waveformCard(handsFree: Bool) -> some View {
-        let bars = coordinator.audioRecorder.waveformBars
-        let peak = Double(bars.max() ?? 0.1)
+    @ViewBuilder
+    private func listeningCard(handsFree: Bool) -> some View {
+        let bars = coordinator.audioRecorder.fiveBandLevels
+        let peak = Double(bars.max() ?? 0.12)
         let lowAccent = Color(red: 0.22, green: 0.85, blue: 1.0)
         let midAccent = handsFree
             ? Color(red: 0.42, green: 0.56, blue: 1.0)
             : Color(red: 0.48, green: 0.46, blue: 1.0)
         let highAccent = Color(red: 0.72, green: 0.38, blue: 1.0)
 
-        return SpectrumWaveformView(
-            bars: bars,
-            lowColor: lowAccent,
-            midColor: midAccent,
-            highColor: highAccent
-        )
-        .frame(width: 156, height: 34)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(
-            rectangularBackground(
-                glowColor: lowAccent.opacity(0.28 + peak * 0.35),
-                borderColors: [lowAccent.opacity(0.65), highAccent.opacity(0.55)]
+        switch coordinator.settings.recordingIndicatorStyle {
+        case .waveform5:
+            FiveBarWaveformView(
+                bars: bars,
+                lowColor: lowAccent,
+                midColor: midAccent,
+                highColor: highAccent
             )
-        )
+            .frame(width: 72, height: 34)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(
+                rectangularBackground(
+                    glowColor: lowAccent.opacity(0.32 + peak * 0.38),
+                    borderColors: [lowAccent.opacity(0.7), highAccent.opacity(0.6)]
+                )
+            )
+
+        case .glowingOrb:
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [lowAccent, midAccent, highAccent.opacity(0.4)],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: 18
+                        )
+                    )
+                    .frame(width: 18 + peak * 10, height: 18 + peak * 10)
+                    .shadow(color: lowAccent.opacity(0.7 + peak * 0.3), radius: 8 + peak * 10)
+            }
+            .frame(width: 44, height: 34)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(
+                rectangularBackground(
+                    glowColor: lowAccent.opacity(0.35 + peak * 0.4),
+                    borderColors: [lowAccent.opacity(0.7), highAccent.opacity(0.6)]
+                )
+            )
+
+        case .pulseBar:
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [lowAccent, midAccent, highAccent],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(width: 48 + peak * 42, height: 8 + peak * 4)
+                .shadow(color: lowAccent.opacity(0.75), radius: 8 + peak * 8)
+                .frame(width: 96, height: 24)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(
+                    rectangularBackground(
+                        glowColor: lowAccent.opacity(0.35 + peak * 0.35),
+                        borderColors: [lowAccent.opacity(0.7), highAccent.opacity(0.6)]
+                    )
+                )
+        }
     }
 
     private var transcribingCard: some View {
@@ -55,19 +104,19 @@ struct FloatingHUDView: View {
 
         return TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            let shimmerBars = (0..<24).map { idx -> Float in
-                let phase = t * 5.2 - Double(idx) * 0.28
-                return Float(0.22 + 0.45 * (0.5 + 0.5 * sin(phase)))
+            let shimmerBars = (0..<5).map { idx -> Float in
+                let phase = t * 6.0 - Double(idx) * 0.65
+                return Float(0.24 + 0.48 * (0.5 + 0.5 * sin(phase)))
             }
-            SpectrumWaveformView(
+            FiveBarWaveformView(
                 bars: shimmerBars,
                 lowColor: lowAccent.opacity(0.85),
                 midColor: Color(red: 0.52, green: 0.56, blue: 1.0).opacity(0.85),
                 highColor: highAccent.opacity(0.85)
             )
-            .frame(width: 156, height: 34)
+            .frame(width: 72, height: 34)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(
             rectangularBackground(
@@ -113,35 +162,32 @@ struct FloatingHUDView: View {
     }
 }
 
-private struct SpectrumWaveformView: View {
+private struct FiveBarWaveformView: View {
     let bars: [Float]
     let lowColor: Color
     let midColor: Color
     let highColor: Color
 
     var body: some View {
-        HStack(alignment: .center, spacing: 3) {
-            ForEach(Array(bars.enumerated()), id: \.offset) { idx, level in
-                let fraction = Double(idx) / Double(max(1, bars.count - 1))
-                let barColor = colorForFrequencyFraction(fraction)
-                let barHeight = max(4.0, min(32.0, CGFloat(level) * 32.0))
+        HStack(alignment: .center, spacing: 6) {
+            ForEach(Array(bars.prefix(5).enumerated()), id: \.offset) { idx, level in
+                let barColor = colorForBarIndex(idx)
+                let barHeight = max(6.0, min(32.0, CGFloat(level) * 32.0))
 
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
                     .fill(barColor)
-                    .frame(width: 3.5, height: barHeight)
-                    .shadow(color: barColor.opacity(Double(level) * 0.65), radius: 4)
+                    .frame(width: 6.5, height: barHeight)
+                    .shadow(color: barColor.opacity(Double(level) * 0.75), radius: 5)
             }
         }
         .animation(.linear(duration: 0.05), value: bars)
     }
 
-    private func colorForFrequencyFraction(_ fraction: Double) -> Color {
-        if fraction < 0.35 {
-            return lowColor
-        } else if fraction < 0.7 {
-            return midColor
-        } else {
-            return highColor
+    private func colorForBarIndex(_ index: Int) -> Color {
+        switch index {
+        case 0, 1: return lowColor
+        case 2: return midColor
+        default: return highColor
         }
     }
 }

@@ -762,6 +762,26 @@ struct MainWindowView: View {
                     .buttonStyle(.bordered)
                 }
 
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Recording Sign")
+                            .font(.headline)
+                        Text(settings.recordingIndicatorStyle.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Picker("Recording Sign", selection: Binding(
+                        get: { settings.recordingIndicatorStyle },
+                        set: { settings.recordingIndicatorStyle = $0 }
+                    )) {
+                        ForEach(RecordingIndicatorStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                    .frame(width: 240)
+                }
+
                 Toggle("Play press & release sound cues", isOn: Binding(
                     get: { settings.playSoundCues },
                     set: { settings.playSoundCues = $0 }
