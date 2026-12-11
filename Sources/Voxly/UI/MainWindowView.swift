@@ -1057,13 +1057,13 @@ struct MainWindowView: View {
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                Toggle("Live type words into active app while speaking", isOn: Binding(
-                    get: { settings.liveStreamInsertion },
-                    set: {
-                        SoundEffectManager.shared.play(.toggleChanged)
-                        settings.liveStreamInsertion = $0
-                    }
-                ))
+                HStack(spacing: 8) {
+                    Image(systemName: "text.cursor")
+                        .foregroundStyle(.secondary)
+                    Text("Voxly records cleanly while you speak and pastes once you release the hotkey.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 Toggle("Restore previous clipboard after pasting", isOn: Binding(
                     get: { settings.restoreClipboard },

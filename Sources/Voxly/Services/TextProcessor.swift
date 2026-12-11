@@ -50,8 +50,8 @@ final class TextProcessor {
                 ruleBaseline,
                 targetAppName: targetAppName,
                 isHinglish: isHinglish
-            ) {
-                working = polished
+            ), let validated = Self.validatePolishedTranscript(original: ruleBaseline, candidate: polished) {
+                working = validated
             } else {
                 working = ruleBaseline
             }
@@ -62,8 +62,8 @@ final class TextProcessor {
                 targetAppName: targetAppName,
                 isHinglish: isHinglish,
                 settings: settings
-            ) {
-                working = polished
+            ), let validated = Self.validatePolishedTranscript(original: ruleBaseline, candidate: polished) {
+                working = validated
             } else {
                 working = ruleBaseline
             }
@@ -437,6 +437,43 @@ final class TextProcessor {
             .joined(separator: " ")
     }
 
+    // MARK: - LLM Transcript Fidelity Guard
+
+    static func validatePolishedTranscript(original: String, candidate: String) -> String? {
+        let trimmedOrig = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleaned = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        cleaned = cleaned.replacingOccurrences(of: "<transcript>", with: "")
+        cleaned = cleaned.replacingOccurrences(of: "</transcript>", with: "")
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !trimmedOrig.isEmpty else { return nil }
+
+        let origWords = trimmedOrig.split(whereSeparator: \.isWhitespace)
+        let candWords = cleaned.split(whereSeparator: \.isWhitespace)
+        guard !candWords.isEmpty else { return nil }
+
+        // Block AI assistants from answering questions/prompts or hallucinating extra sentences
+        let maxAllowedWords = max(origWords.count + 4, Int(Double(origWords.count) * 1.35))
+        if candWords.count > maxAllowedWords {
+            return nil
+        }
+
+        // Block AI from truncating/dropping opening clauses unless the user explicitly spoke "scratch that"
+        let hasScratch = trimmedOrig.localizedCaseInsensitiveContains("scratch that")
+        if !hasScratch && origWords.count >= 3 {
+            let minAllowedWords = max(2, Int(ceil(Double(origWords.count) * 0.72)))
+            if candWords.count < minAllowedWords {
+                return nil
+            }
+        }
+
+        // Block unrequested numbered/bulleted AI answer formatting
+        if !trimmedOrig.contains("\n") && (cleaned.contains("\n1.") || cleaned.contains("\n- ")) {
+            return nil
+        }
+
+        return cleaned
+    }
+
     // MARK: - Apple Intelligence (macOS 26 FoundationModels)
 
     private func polishWithAppleIntelligence(
@@ -451,22 +488,23 @@ final class TextProcessor {
             }
             let styleHint = appStyleHint(for: targetAppName)
             let hinglishRule = isHinglish
-                ? "5. If the text is English, keep it in clean English. If it contains Hindi/Hinglish, output natural Roman-script Hinglish (e.g. \"bhai\", \"kar do\", \"samajh nahi aaya\") with English terms in English and never Devanagari."
+                ? "6. If the text is English, keep it in clean English. If it contains Hindi/Hinglish, output natural Roman-script Hinglish (e.g. \"bhai\", \"kar do\", \"samajh nahi aaya\") with English terms in English and never Devanagari."
                 : ""
             let instructions = """
-            You are a dictation copyeditor. Clean up the exact dictated text inside <transcript>...</transcript> for "\(targetAppName)" (\(styleHint)).
-            Rules:
-            1. Keep ALL of the speaker's intent and words—never drop the beginning of a sentence or answer prompts.
-            2. Fix punctuation, capitalization, and remove filler words.
-            3. Resolve explicit mid-sentence self-corrections (e.g. "meet at 5, actually 6" -> "meet at 6").
-            4. Output ONLY the cleaned transcript text with no tags or explanation.
+            You are a strict punctuation & capitalization copyeditor for voice dictation inside "\(targetAppName)" (\(styleHint)).
+            CRITICAL RULES:
+            1. NEVER answer questions, NEVER fulfill requests, NEVER explain topics, and NEVER generate lists unless dictated verbatim.
+            2. Keep ALL words and opening phrases (e.g. "So,", "And one more thing") intact — never paraphrase or invent new words.
+            3. Only fix punctuation, capitalization, remove filler words (um/uh), and resolve explicit mid-sentence "actually / scratch that" self-corrections.
+            4. If the transcript sounds odd or unclear, return it lightly punctuated as-is — never guess a different meaning.
+            5. Output ONLY the edited transcript text with no tags, labels, or commentary.
             \(hinglishRule)
 
-            Example input: <transcript>um please fix the bug in login actually in signup flow</transcript>
-            Example output: Please fix the bug in the signup flow.
+            Example input: <transcript>list all types of skills to animate a website or resume</transcript>
+            Example output: List all types of skills to animate a website or resume.
 
-            Example input: <transcript>hey can we meet at 5 pm no actually make it 6 pm</transcript>
-            Example output: Hey, can we meet at 6 PM?
+            Example input: <transcript>and one more thing keep the folder structure clean</transcript>
+            Example output: And one more thing, keep the folder structure clean.
             """
             do {
                 let session = LanguageModelSession(instructions: instructions)

@@ -224,7 +224,6 @@ final class FlowCoordinator {
             }
             try audioRecorder.startRecording(deviceUID: settings.selectedMicUID)
             textInserter.beginLiveSession(captureClipboard: settings.restoreClipboard)
-            startLiveStreamIfEnabled()
         } catch {
             hotkeyManager.forceResetToIdle()
             phase = .idle
@@ -236,58 +235,6 @@ final class FlowCoordinator {
     private func startLiveStreamIfEnabled() {
         liveStreamTask?.cancel()
         liveStreamTask = nil
-
-        guard settings.liveStreamInsertion,
-              AXIsProcessTrusted(),
-              settings.backend == .whisperKit,
-              transcriptionService.loadedVariant == settings.whisperModel else {
-            return
-        }
-
-        liveStreamTask = Task { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(1000))
-
-            while !Task.isCancelled {
-                guard case .listening = self.phase else { break }
-                let snapshot = self.audioRecorder.currentSamplesSnapshot()
-                if snapshot.count >= 17_600 { // >= 1.1s context for cleaner word recognition
-                    do {
-                        let raw = try await self.transcriptionService.transcribe(
-                            samples: snapshot,
-                            settings: self.settings
-                        )
-                        try Task.checkCancellation()
-                        guard case .listening = self.phase else { break }
-
-                        let stabilized = self.stabilizePartialTranscript(raw)
-                        if !stabilized.isEmpty && stabilized != self.liveCommittedText {
-                            let outcome = await self.textInserter.applyLiveDelta(
-                                from: self.liveCommittedText,
-                                to: stabilized,
-                                pressEnterAfter: false
-                            )
-                            if outcome.pasted {
-                                self.liveCommittedText = stabilized
-                            }
-                        }
-                    } catch is CancellationError {
-                        break
-                    } catch {
-                        self.logger.debug("Live stream chunk skipped: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(800))
-            }
-        }
-    }
-
-    private func stabilizePartialTranscript(_ raw: String) -> String {
-        let cleaned = textProcessor.applyRuleCleanup(raw, removeFillers: settings.removeFillerWords)
-        let words = cleaned.split(whereSeparator: \.isWhitespace).map(String.init)
-        // Hold back the very last in-progress word while speaking to avoid backspacing partial syllables
-        guard words.count >= 2 else { return "" }
-        return words.dropLast().joined(separator: " ") + " "
     }
 
     func finishRecording() {
@@ -297,22 +244,25 @@ final class FlowCoordinator {
         liveStreamTask?.cancel()
         liveStreamTask = nil
 
-        if settings.playSoundCues {
-            playCue(named: settings.stopSoundName, volume: Float(settings.soundVolume))
-        }
-
         let targetApp = textInserter.frontmostAppName()
         let backendSnapshot = settings.backend
         let cleanupSnapshot = settings.cleanupMode
         let committedPrefix = liveCommittedText
+        let shouldPlayStopCue = settings.playSoundCues
+        let stopCueName = settings.stopSoundName
+        let cueVolume = Float(settings.soundVolume)
 
         activeTask?.cancel()
         activeTask = Task { [weak self] in
             guard let self else { return }
             defer { self.isFinishingRelease = false }
 
-            try? await Task.sleep(for: .milliseconds(120))
+            // Let trailing syllable settle briefly, stop mic capture FIRST, then play stop cue so speaker chime never leaks into audio
+            try? await Task.sleep(for: .milliseconds(90))
             let (samples, duration) = self.audioRecorder.stopRecording()
+            if shouldPlayStopCue {
+                self.playCue(named: stopCueName, volume: cueVolume)
+            }
             self.isHandsFreeSession = false
             self.hotkeyManager.forceResetToIdle()
 

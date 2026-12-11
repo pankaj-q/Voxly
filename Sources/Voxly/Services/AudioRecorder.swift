@@ -387,41 +387,89 @@ final class AudioRecorder {
     }
 
     static func normalizeSpeechAudio(_ samples: [Float]) -> [Float] {
-        guard !samples.isEmpty else { return samples }
+        guard samples.count > 64 else { return samples }
 
-        // Trim leading/trailing dead silence (< 0.0025) while keeping 160ms padding
-        let silenceThresh: Float = 0.0025
-        let padSamples = 2560 // 160ms @ 16kHz
-        var firstSpeech = samples.count
-        var lastSpeech = 0
-        for (idx, s) in samples.enumerated() {
-            if abs(s) > silenceThresh {
-                if firstSpeech == samples.count { firstSpeech = idx }
-                lastSpeech = idx
+        // 1. Remove DC offset so silent intervals stay centered at zero
+        var working = samples
+        var mean: Float = 0
+        vDSP_meanv(working, 1, &mean, vDSP_Length(working.count))
+        if abs(mean) > 1e-6 {
+            var negMean = -mean
+            vDSP_vsadd(working, 1, &negMean, &working, 1, vDSP_Length(working.count))
+        }
+
+        // 2. Apply lightweight 80 Hz single-pole high-pass filter (at 16 kHz) to remove fan/desk/key-press rumble
+        let alpha: Float = 0.969
+        var filtered = [Float](repeating: 0, count: working.count)
+        var prevX = working[0]
+        var prevY: Float = 0
+        for i in 1..<working.count {
+            let x = working[i]
+            let y = alpha * (prevY + x - prevX)
+            filtered[i] = y
+            prevX = x
+            prevY = y
+        }
+
+        // 3. Trim leading/trailing silence via 20ms RMS frames so isolated key-click spikes don't anchor bounds
+        let frameSize = 320 // 20ms @ 16kHz
+        let activeFrameThreshold: Float = 0.004
+        let frameCount = filtered.count / frameSize
+        guard frameCount > 0 else { return filtered }
+
+        var frameRMSList = [Float](repeating: 0, count: frameCount)
+        filtered.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for f in 0..<frameCount {
+                var r: Float = 0
+                vDSP_rmsqv(base.advanced(by: f * frameSize), 1, &r, vDSP_Length(frameSize))
+                frameRMSList[f] = r
             }
         }
-        guard firstSpeech < samples.count else {
-            return samples
+
+        guard let firstActiveFrame = frameRMSList.firstIndex(where: { $0 > activeFrameThreshold }),
+              let lastActiveFrame = frameRMSList.lastIndex(where: { $0 > activeFrameThreshold }) else {
+            // Pure silence / ultra-low noise floor: do not amplify
+            return filtered
         }
 
-        let startIdx = max(0, firstSpeech - padSamples)
-        let endIdx = min(samples.count - 1, lastSpeech + padSamples)
-        var trimmed = Array(samples[startIdx...endIdx])
+        let padSamples = 2880 // 180ms padding around active speech
+        let startIdx = max(0, firstActiveFrame * frameSize - padSamples)
+        let endIdx = min(filtered.count - 1, (lastActiveFrame + 1) * frameSize + padSamples - 1)
+        var trimmed = Array(filtered[startIdx...endIdx])
 
-        var peak: Float = 0
-        vDSP_maxmgv(trimmed, 1, &peak, vDSP_Length(trimmed.count))
+        // 4. Measure active-speech RMS (robust against pause intervals) and normalize cleanly
+        let activeFramesRMS = frameRMSList.filter { $0 > activeFrameThreshold }
+        let speechRMS: Float
+        if !activeFramesRMS.isEmpty {
+            speechRMS = activeFramesRMS.reduce(0, +) / Float(activeFramesRMS.count)
+        } else {
+            var totalRMS: Float = 0
+            vDSP_rmsqv(trimmed, 1, &totalRMS, vDSP_Length(trimmed.count))
+            speechRMS = totalRMS
+        }
 
-        var rms: Float = 0
-        vDSP_rmsqv(trimmed, 1, &rms, vDSP_Length(trimmed.count))
+        var rawPeak: Float = 0
+        vDSP_maxmgv(trimmed, 1, &rawPeak, vDSP_Length(trimmed.count))
 
-        // Boost quiet microphone speech cleanly toward 0.70 peak (max 12x gain so background noise isn't over-amplified)
-        if rms > 0.0012 && peak > 0.005 && peak < 0.65 {
-            var gain = min(12.0, 0.70 / peak)
-            vDSP_vsmul(trimmed, 1, &gain, &trimmed, 1, vDSP_Length(trimmed.count))
-            // Soft-limit any sharp transient spikes
+        if speechRMS > 0.0018 && rawPeak > 0.004 {
+            // Target healthy speech RMS (~0.16) without allowing a single transient spike to keep voice quiet
+            var gain = min(14.0, max(1.0, 0.16 / speechRMS))
+            if rawPeak * gain < 0.35 {
+                gain = min(14.0, max(gain, 0.50 / rawPeak))
+            }
+            if gain > 1.02 {
+                vDSP_vsmul(trimmed, 1, &gain, &trimmed, 1, vDSP_Length(trimmed.count))
+            }
+
+            // Soft-knee limiter above 0.85 so transients never hard-clip above 0.95
             for i in 0..<trimmed.count {
-                if trimmed[i] > 0.95 { trimmed[i] = 0.95 }
-                else if trimmed[i] < -0.95 { trimmed[i] = -0.95 }
+                let x = trimmed[i]
+                let ax = abs(x)
+                if ax > 0.85 {
+                    let limited = 0.85 + 0.10 * tanh((ax - 0.85) / 0.10)
+                    trimmed[i] = x >= 0 ? min(0.95, limited) : -min(0.95, limited)
+                }
             }
         }
 

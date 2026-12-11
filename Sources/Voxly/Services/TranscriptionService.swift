@@ -91,66 +91,7 @@ final class TranscriptionService {
                 variant: settings.whisperModel,
                 modelsDir: settings.modelsDirectoryURL
             )
-
-            let isAutoOrHinglish = (settings.languageCode == "auto" || settings.languageCode == "hinglish")
-            let language: String?
-            let shouldDetectLanguage: Bool
-            if settings.whisperModel.isMultilingual {
-                if isAutoOrHinglish {
-                    language = nil
-                    shouldDetectLanguage = true
-                } else {
-                    language = settings.languageCode
-                    shouldDetectLanguage = false
-                }
-            } else {
-                language = "en"
-                shouldDetectLanguage = false
-            }
-
-            let options = DecodingOptions(
-                verbose: false,
-                task: .transcribe,
-                language: language,
-                temperature: 0.0,
-                usePrefillPrompt: true,
-                usePrefillCache: true,
-                detectLanguage: shouldDetectLanguage,
-                skipSpecialTokens: true,
-                withoutTimestamps: true,
-                suppressBlank: true
-            )
-
-            var results = try await kit.transcribe(audioArray: samples, decodeOptions: options)
-            var joined = results
-                .map(\.text)
-                .joined(separator: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-
-            // If Hinglish mode detected Urdu/Arabic script for spoken Hindi, re-decode forced as Hindi
-            if settings.languageCode == "hinglish",
-               settings.whisperModel.isMultilingual,
-               (results.first?.language == "ur" || Self.containsArabicScript(joined)) {
-                let hiOptions = DecodingOptions(
-                    verbose: false,
-                    task: .transcribe,
-                    language: "hi",
-                    temperature: 0.0,
-                    usePrefillPrompt: true,
-                    usePrefillCache: true,
-                    detectLanguage: false,
-                    skipSpecialTokens: true,
-                    withoutTimestamps: true,
-                    suppressBlank: true
-                )
-                results = try await kit.transcribe(audioArray: samples, decodeOptions: hiOptions)
-                joined = results
-                    .map(\.text)
-                    .joined(separator: " ")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-
-            return stripWhisperArtifacts(joined)
+            return try await transcribeWithWhisperKit(kit: kit, samples: samples, settings: settings)
 
         case .appleSpeech:
             return try await transcribeWithAppleSpeech(samples: samples, languageCode: settings.languageCode)
@@ -291,7 +232,187 @@ final class TranscriptionService {
         return kit
     }
 
-    private func stripWhisperArtifacts(_ text: String) -> String {
+    private func transcribeWithWhisperKit(
+        kit: WhisperKit,
+        samples: [Float],
+        settings: AppSettings
+    ) async throws -> String {
+        let isAutoOrHinglish = (settings.languageCode == "auto" || settings.languageCode == "hinglish")
+        let explicitLanguage: String?
+        let shouldDetectLanguage: Bool
+
+        if settings.whisperModel.isMultilingual {
+            if isAutoOrHinglish {
+                explicitLanguage = nil
+                shouldDetectLanguage = true
+            } else {
+                explicitLanguage = settings.languageCode
+                shouldDetectLanguage = false
+            }
+        } else {
+            explicitLanguage = "en"
+            shouldDetectLanguage = false
+        }
+
+        let explicitPromptTokens = shouldDetectLanguage ? nil : buildPromptTokens(kit: kit, settings: settings)
+        let primaryOptions = makeDecodingOptions(
+            language: explicitLanguage,
+            detectLanguage: shouldDetectLanguage,
+            promptTokens: explicitPromptTokens
+        )
+
+        var bestResults = try await kit.transcribe(audioArray: samples, decodeOptions: primaryOptions)
+        var bestText = extractVerifiedText(bestResults)
+        let detectedLang = bestResults.first?.language ?? ""
+
+        // Guard against misdetected languages on short or Indian-accented speech when using auto/hinglish
+        if settings.whisperModel.isMultilingual && shouldDetectLanguage {
+            let bestLogProb = meanLogProb(bestResults)
+
+            if settings.languageCode == "hinglish" {
+                // Hinglish only permits English ("en") or Hindi ("hi")
+                let needsRecovery = (detectedLang != "en" && detectedLang != "hi")
+                    || Self.containsArabicScript(bestText)
+                    || bestText.isEmpty
+                    || bestLogProb < -0.60
+
+                if needsRecovery {
+                    let enResults = try await kit.transcribe(
+                        audioArray: samples,
+                        decodeOptions: makeDecodingOptions(
+                            language: "en",
+                            detectLanguage: false,
+                            promptTokens: buildPromptTokens(kit: kit, settings: settings)
+                        )
+                    )
+                    let enText = extractVerifiedText(enResults)
+                    let enScore = meanLogProb(enResults)
+
+                    var chosenResults = enResults
+                    var chosenText = enText
+                    var chosenScore = enScore
+
+                    let checkHindi = Self.containsArabicScript(bestText)
+                        || ["hi", "ur", "mr", "ne", "pa", "ar"].contains(detectedLang)
+                        || detectedLang != "en"
+                    if checkHindi {
+                        let hiResults = try await kit.transcribe(
+                            audioArray: samples,
+                            decodeOptions: makeDecodingOptions(
+                                language: "hi",
+                                detectLanguage: false,
+                                promptTokens: buildPromptTokens(kit: kit, settings: settings)
+                            )
+                        )
+                        let hiText = extractVerifiedText(hiResults)
+                        let hiScore = meanLogProb(hiResults)
+                        if !hiText.isEmpty && !Self.containsArabicScript(hiText) &&
+                            (chosenText.isEmpty || hiScore > chosenScore + 0.05) {
+                            chosenResults = hiResults
+                            chosenText = hiText
+                            chosenScore = hiScore
+                        }
+                    }
+
+                    if !chosenText.isEmpty &&
+                        (detectedLang != "en" && detectedLang != "hi" || Self.containsArabicScript(bestText) || bestText.isEmpty || chosenScore > bestLogProb + 0.10) {
+                        bestResults = chosenResults
+                        bestText = chosenText
+                    }
+                }
+            } else if settings.languageCode == "auto" {
+                // Common short/accented English false-positive languages in Whisper
+                let falsePositiveLangs: Set<String> = [
+                    "nl", "cy", "nn", "la", "mi", "haw", "jw", "su", "yo", "sn", "so", "tg", "af", "fy", "lb", "br", "gd", "mt"
+                ]
+                let isShortClip = samples.count < 16_000 * 4
+                let suspiciousLang = falsePositiveLangs.contains(detectedLang) || (isShortClip && bestLogProb < -0.55)
+                if suspiciousLang && detectedLang != "en" {
+                    let enResults = try await kit.transcribe(
+                        audioArray: samples,
+                        decodeOptions: makeDecodingOptions(
+                            language: "en",
+                            detectLanguage: false,
+                            promptTokens: buildPromptTokens(kit: kit, settings: settings)
+                        )
+                    )
+                    let enText = extractVerifiedText(enResults)
+                    let enScore = meanLogProb(enResults)
+                    if !enText.isEmpty && (falsePositiveLangs.contains(detectedLang) || enScore >= bestLogProb - 0.08) {
+                        bestResults = enResults
+                        bestText = enText
+                    }
+                }
+            }
+        }
+
+        return stripWhisperArtifacts(bestText, results: bestResults)
+    }
+
+    private func makeDecodingOptions(
+        language: String?,
+        detectLanguage: Bool,
+        promptTokens: [Int]?
+    ) -> DecodingOptions {
+        DecodingOptions(
+            verbose: false,
+            task: .transcribe,
+            language: language,
+            temperature: 0.0,
+            temperatureIncrementOnFallback: 0.2,
+            temperatureFallbackCount: 3,
+            usePrefillPrompt: true,
+            usePrefillCache: promptTokens == nil,
+            detectLanguage: detectLanguage,
+            skipSpecialTokens: true,
+            withoutTimestamps: true,
+            promptTokens: promptTokens,
+            suppressBlank: true,
+            compressionRatioThreshold: 2.2,
+            logProbThreshold: -1.0,
+            firstTokenLogProbThreshold: -1.5,
+            noSpeechThreshold: 0.6
+        )
+    }
+
+    private func buildPromptTokens(kit: WhisperKit, settings: AppSettings) -> [Int]? {
+        guard let tokenizer = kit.tokenizer else { return nil }
+        let terms = settings.dictionaryEntries
+            .filter { !$0.isSnippet }
+            .map { $0.replacement.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !terms.isEmpty else { return nil }
+        let hint = Array(Set(terms)).prefix(16).joined(separator: ", ")
+        let encoded = tokenizer.encode(text: " " + hint)
+        return encoded.isEmpty ? nil : encoded
+    }
+
+    private func extractVerifiedText(_ results: [TranscriptionResult]) -> String {
+        let validTexts = results.flatMap { result -> [String] in
+            if result.segments.isEmpty {
+                return [result.text]
+            }
+            return result.segments.compactMap { seg in
+                // Drop Whisper phantom segments produced over background noise / silence
+                if seg.noSpeechProb > 0.72 && seg.avgLogprob < -0.85 {
+                    return nil
+                }
+                return seg.text
+            }
+        }
+        return validTexts
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func meanLogProb(_ results: [TranscriptionResult]) -> Float {
+        let segs = results.flatMap(\.segments)
+        guard !segs.isEmpty else { return -1.0 }
+        let sum = segs.reduce(Float(0)) { $0 + $1.avgLogprob }
+        return sum / Float(segs.count)
+    }
+
+    private func stripWhisperArtifacts(_ text: String, results: [TranscriptionResult] = []) -> String {
         let patterns = [
             "\\[BLANK_AUDIO\\]",
             "\\[INAUDIBLE\\]",
@@ -300,7 +421,8 @@ final class TranscriptionService {
             "\\(silence\\)",
             "\\[silence\\]",
             "\\[Sound\\]",
-            "\\(clicking\\)"
+            "\\(clicking\\)",
+            "\\[Pause\\]"
         ]
         var cleaned = text
         for pattern in patterns {
@@ -309,7 +431,19 @@ final class TranscriptionService {
                 cleaned = regex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
             }
         }
-        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Filter out classic Whisper empty-audio phantom hallucinations only when segments indicate high no-speech probability
+        let segs = results.flatMap(\.segments)
+        if !segs.isEmpty {
+            let avgNoSpeech = segs.reduce(Float(0)) { $0 + $1.noSpeechProb } / Float(segs.count)
+            let normalized = cleaned.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+            let phantoms: Set<String> = ["thank you", "thanks for watching", "you", "bye", "mbc", "amara org", "subtitles by"]
+            if avgNoSpeech > 0.55 && phantoms.contains(normalized) {
+                return ""
+            }
+        }
+        return cleaned
     }
 
     private static func containsArabicScript(_ text: String) -> Bool {

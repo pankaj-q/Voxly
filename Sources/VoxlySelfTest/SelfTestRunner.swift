@@ -154,7 +154,38 @@ enum SelfTestRunner {
         settings.resetUISoundChoices()
         check(settings.soundChoice(for: .buttonTap) == AppUISoundEvent.buttonTap.defaultChoice, "Reset failed")
 
-        print("All 14 VoxlySelfTest checks passed!")
+        // 14. Live stream mid-speech typing disabled by default & LLM fidelity guard blocks prompt-answering / truncation
+        check(settings.liveStreamInsertion == false, "liveStreamInsertion must remain disabled")
+
+        let promptOrig = "List all type of skills to animate a website or resume"
+        let answered = "Skills to animate a website include:\n1. HTML/CSS\n2. JavaScript\n3. GSAP\n4. WebGL"
+        check(
+            TextProcessor.validatePolishedTranscript(original: promptOrig, candidate: answered) == nil,
+            "Fidelity guard failed to block AI answer expansion"
+        )
+        let truncated = TextProcessor.validatePolishedTranscript(
+            original: "And one more thing keep the folder structure clean",
+            candidate: "Keep the folder clean"
+        )
+        check(truncated == nil, "Fidelity guard failed to block truncated opening words")
+        let validEdit = TextProcessor.validatePolishedTranscript(
+            original: "and one more thing keep the folder structure clean",
+            candidate: "And one more thing, keep the folder structure clean."
+        )
+        check(validEdit == "And one more thing, keep the folder structure clean.", "Valid edit rejected")
+
+        // 15. Audio normalization boosts quiet voice even with a mechanical click transient
+        var clickPlusVoice = (0..<6400).map { i -> Float in
+            sin(2.0 * Float.pi * 250.0 * Float(i) / 16000.0) * 0.025 + 0.01 // includes DC offset
+        }
+        clickPlusVoice[500] = 0.78 // simulated single-sample key click
+        let cleanedAudio = AudioRecorder.normalizeSpeechAudio(clickPlusVoice)
+        var voiceRmsSum: Float = 0
+        for s in cleanedAudio.suffix(3200) { voiceRmsSum += s * s }
+        let cleanedVoiceRMS = sqrt(voiceRmsSum / 3200.0)
+        check(cleanedVoiceRMS > 0.08 && cleanedVoiceRMS < 0.45, "Expected boosted voice RMS, got: \(cleanedVoiceRMS)")
+
+        print("All 16 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

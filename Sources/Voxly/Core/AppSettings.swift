@@ -172,7 +172,9 @@ final class AppSettings {
             rawValue: defaults.string(forKey: Keys.recordingIndicatorStyle) ?? ""
         ) ?? .waveform5
         self.restoreClipboard = defaults.object(forKey: Keys.restoreClipboard) as? Bool ?? true
-        self.liveStreamInsertion = defaults.object(forKey: Keys.liveStreamInsertion) as? Bool ?? false
+        // Clear any previously enabled mid-speech live typing so Voxly never injects partial guesses while speaking
+        defaults.set(false, forKey: Keys.liveStreamInsertion)
+        self.liveStreamInsertion = false
         self.autoEnterAfterPaste = defaults.object(forKey: Keys.autoEnterAfterPaste) as? Bool ?? false
         self.removeFillerWords = defaults.object(forKey: Keys.removeFillerWords) as? Bool ?? true
         self.hasCompletedOnboarding = defaults.bool(forKey: Keys.launchOnboardingShown)
