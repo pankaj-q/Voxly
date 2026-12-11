@@ -33,7 +33,7 @@ enum WhisperModelVariant: String, CaseIterable, Codable, Identifiable {
     case baseMulti = "openai_whisper-base"
     case smallEn = "openai_whisper-small.en"
     case smallMulti = "openai_whisper-small"
-    case largeV3Turbo = "openai_whisper-large-v3_turbo"
+    case largeV3Turbo = "openai_whisper-large-v3-v20240930"
 
     var id: String { rawValue }
 
@@ -66,7 +66,7 @@ enum WhisperModelVariant: String, CaseIterable, Codable, Identifiable {
         case .baseMulti: return "Fast multilingual model (English, Hindi/Hinglish, 99 languages)."
         case .smallEn: return "Great balance of speed and technical English accuracy."
         case .smallMulti: return "High accuracy multilingual model (great for mixed accents)."
-        case .largeV3Turbo: return "Best accuracy and 99 languages."
+        case .largeV3Turbo: return "Official 4-layer Whisper Large v3 Turbo (~1.5 GB) — best accuracy & speed."
         }
     }
 

@@ -155,7 +155,13 @@ final class AppSettings {
         }
 
         self.backend = TranscriptionBackend(rawValue: defaults.string(forKey: Keys.backend) ?? "") ?? .whisperKit
-        self.whisperModel = WhisperModelVariant(rawValue: defaults.string(forKey: Keys.whisperModel) ?? "") ?? .smallEn
+        let savedModelRaw = defaults.string(forKey: Keys.whisperModel) ?? ""
+        if savedModelRaw == "openai_whisper-large-v3_turbo" {
+            self.whisperModel = .largeV3Turbo
+            defaults.set(WhisperModelVariant.largeV3Turbo.rawValue, forKey: Keys.whisperModel)
+        } else {
+            self.whisperModel = WhisperModelVariant(rawValue: savedModelRaw) ?? .smallEn
+        }
         self.cleanupMode = CleanupMode(rawValue: defaults.string(forKey: Keys.cleanupMode) ?? "") ?? .rulesOnly
         self.hotkeyPreset = HotkeyPreset(rawValue: defaults.string(forKey: Keys.hotkeyPreset) ?? "") ?? .fnKey
         self.triggerMode = RecordingTriggerMode(rawValue: defaults.string(forKey: Keys.triggerMode) ?? "") ?? .holdAndDoubleTap

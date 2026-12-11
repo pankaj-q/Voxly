@@ -26,25 +26,74 @@ final class TranscriptionService {
         localModelFolderURL(for: variant, modelsDir: modelsDir) != nil
     }
 
-    func localModelFolderURL(for variant: WhisperModelVariant, modelsDir: URL) -> URL? {
-        let fm = FileManager.default
-        let repoDir = modelsDir
+    private func repoBaseDir(in modelsDir: URL) -> URL {
+        modelsDir
             .appendingPathComponent("models", isDirectory: true)
             .appendingPathComponent("argmaxinc", isDirectory: true)
             .appendingPathComponent("whisperkit-coreml", isDirectory: true)
-        guard let contents = try? fm.contentsOfDirectory(at: repoDir, includingPropertiesForKeys: nil) else {
+    }
+
+    private func downloadCacheDir(for variantRawValue: String, modelsDir: URL) -> URL {
+        repoBaseDir(in: modelsDir)
+            .appendingPathComponent(".cache", isDirectory: true)
+            .appendingPathComponent("huggingface", isDirectory: true)
+            .appendingPathComponent("download", isDirectory: true)
+            .appendingPathComponent(variantRawValue, isDirectory: true)
+    }
+
+    static func isCompleteModelBundle(at folderURL: URL, cacheDownloadDir: URL? = nil) -> Bool {
+        let fm = FileManager.default
+        let requiredFiles = [
+            "config.json",
+            "generation_config.json",
+            "MelSpectrogram.mlmodelc/coremldata.bin",
+            "MelSpectrogram.mlmodelc/model.mil",
+            "AudioEncoder.mlmodelc/coremldata.bin",
+            "AudioEncoder.mlmodelc/model.mil",
+            "AudioEncoder.mlmodelc/weights/weight.bin",
+            "TextDecoder.mlmodelc/coremldata.bin",
+            "TextDecoder.mlmodelc/model.mil",
+            "TextDecoder.mlmodelc/weights/weight.bin"
+        ]
+
+        for relative in requiredFiles {
+            let fileURL = folderURL.appendingPathComponent(relative)
+            guard fm.fileExists(atPath: fileURL.path) else {
+                return false
+            }
+            if relative.hasSuffix("weight.bin") {
+                let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                if size <= 0 {
+                    return false
+                }
+            }
+        }
+
+        if let cacheDownloadDir, fm.fileExists(atPath: cacheDownloadDir.path),
+           let enumerator = fm.enumerator(at: cacheDownloadDir, includingPropertiesForKeys: nil) {
+            while let item = enumerator.nextObject() as? URL {
+                if item.pathExtension == "incomplete" {
+                    return false
+                }
+            }
+        }
+
+        return true
+    }
+
+    func localModelFolderURL(for variant: WhisperModelVariant, modelsDir: URL) -> URL? {
+        let fm = FileManager.default
+        let repoDir = repoBaseDir(in: modelsDir)
+        let exactFolder = repoDir.appendingPathComponent(variant.rawValue, isDirectory: true)
+        guard fm.fileExists(atPath: exactFolder.path) else {
             return nil
         }
-        return contents.first { url in
-            let name = url.lastPathComponent
-            // Match exact variant folder or prefixed folder without matching "-small.en" when asking for "-small"
-            let matchesName = name == variant.rawValue || name.hasSuffix("/\(variant.rawValue)")
-            let matchesPrefix = !variant.rawValue.hasSuffix(".en")
-                ? (name.contains(variant.rawValue) && !name.contains(".en"))
-                : name.contains(variant.rawValue)
-            let hasEncoder = fm.fileExists(atPath: url.appendingPathComponent("AudioEncoder.mlmodelc").path)
-            return (matchesName || matchesPrefix) && hasEncoder
+        let cacheDir = downloadCacheDir(for: variant.rawValue, modelsDir: modelsDir)
+        guard Self.isCompleteModelBundle(at: exactFolder, cacheDownloadDir: cacheDir) else {
+            return nil
         }
+        return exactFolder
     }
 
     func prepareWhisperModel(_ variant: WhisperModelVariant, modelsDir: URL) {
@@ -68,9 +117,15 @@ final class TranscriptionService {
             loadedVariant = nil
             whisperStatus = .idle
         }
-        if let folder = localModelFolderURL(for: variant, modelsDir: modelsDir) {
-            try? FileManager.default.removeItem(at: folder)
-        }
+        purgeModelFiles(variantRawValue: variant.rawValue, modelsDir: modelsDir)
+    }
+
+    private func purgeModelFiles(variantRawValue: String, modelsDir: URL) {
+        let fm = FileManager.default
+        let folder = repoBaseDir(in: modelsDir).appendingPathComponent(variantRawValue, isDirectory: true)
+        let cacheDir = downloadCacheDir(for: variantRawValue, modelsDir: modelsDir)
+        try? fm.removeItem(at: folder)
+        try? fm.removeItem(at: cacheDir)
     }
 
     func transcribe(
@@ -187,24 +242,14 @@ final class TranscriptionService {
     }
 
     private func loadOrDownloadWhisper(variant: WhisperModelVariant, modelsDir: URL) async throws -> WhisperKit {
-        let folderURL: URL
-        if let existing = localModelFolderURL(for: variant, modelsDir: modelsDir) {
-            folderURL = existing
-        } else {
-            whisperStatus = .downloading(progress: 0.0)
-            folderURL = try await WhisperKit.download(
-                variant: variant.rawValue,
-                downloadBase: modelsDir,
-                from: "argmaxinc/whisperkit-coreml"
-            ) { [weak self] progress in
-                Task { @MainActor [weak self] in
-                    self?.whisperStatus = .downloading(progress: progress.fractionCompleted)
-                }
+        // Purge legacy partial/incorrect openai_whisper-large-v3_turbo folder if left over from an earlier version
+        if variant == .largeV3Turbo {
+            let legacyFolder = repoBaseDir(in: modelsDir).appendingPathComponent("openai_whisper-large-v3_turbo", isDirectory: true)
+            let legacyCache = downloadCacheDir(for: "openai_whisper-large-v3_turbo", modelsDir: modelsDir)
+            if FileManager.default.fileExists(atPath: legacyFolder.path) || FileManager.default.fileExists(atPath: legacyCache.path) {
+                purgeModelFiles(variantRawValue: "openai_whisper-large-v3_turbo", modelsDir: modelsDir)
             }
         }
-
-        try Task.checkCancellation()
-        whisperStatus = .loading
 
         // Use cpuAndGPU compute units so macOS does not stall for minutes compiling ANE graphs
         let compute = ModelComputeOptions(
@@ -214,22 +259,74 @@ final class TranscriptionService {
             prefillCompute: .cpuAndGPU
         )
 
-        let config = WhisperKitConfig(
-            modelFolder: folderURL.path,
-            computeOptions: compute,
-            verbose: false,
-            logLevel: .error,
-            prewarm: false,
-            load: true,
-            download: false
-        )
-        let kit = try await WhisperKit(config)
-        try Task.checkCancellation()
+        var didPurgeAndRetry = false
+        while true {
+            try Task.checkCancellation()
 
-        self.whisperKit = kit
-        self.loadedVariant = variant
-        self.whisperStatus = .ready(variant: variant)
-        return kit
+            let folderURL: URL
+            if let existing = localModelFolderURL(for: variant, modelsDir: modelsDir) {
+                folderURL = existing
+            } else {
+                whisperStatus = .downloading(progress: 0.0)
+                let downloadedFolder = try await WhisperKit.download(
+                    variant: variant.rawValue,
+                    downloadBase: modelsDir,
+                    from: "argmaxinc/whisperkit-coreml"
+                ) { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        self?.whisperStatus = .downloading(progress: progress.fractionCompleted)
+                    }
+                }
+                let cacheDir = downloadCacheDir(for: variant.rawValue, modelsDir: modelsDir)
+                if !Self.isCompleteModelBundle(at: downloadedFolder, cacheDownloadDir: cacheDir) {
+                    if !didPurgeAndRetry {
+                        didPurgeAndRetry = true
+                        purgeModelFiles(variantRawValue: variant.rawValue, modelsDir: modelsDir)
+                        continue
+                    }
+                    throw NSError(
+                        domain: "Voxly.Model",
+                        code: -10,
+                        userInfo: [NSLocalizedDescriptionKey: "Downloaded \(variant.shortLabel) model files were incomplete. Please retry Download."]
+                    )
+                }
+                folderURL = downloadedFolder
+            }
+
+            try Task.checkCancellation()
+            whisperStatus = .loading
+
+            let config = WhisperKitConfig(
+                modelFolder: folderURL.path,
+                tokenizerFolder: modelsDir,
+                computeOptions: compute,
+                verbose: false,
+                logLevel: .error,
+                prewarm: false,
+                load: true,
+                download: false
+            )
+
+            do {
+                let kit = try await WhisperKit(config)
+                try Task.checkCancellation()
+
+                self.whisperKit = kit
+                self.loadedVariant = variant
+                self.whisperStatus = .ready(variant: variant)
+                return kit
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Auto-heal corrupted or partially written .mlmodelc bundles once by re-downloading cleanly
+                if !didPurgeAndRetry {
+                    didPurgeAndRetry = true
+                    purgeModelFiles(variantRawValue: variant.rawValue, modelsDir: modelsDir)
+                    continue
+                }
+                throw error
+            }
+        }
     }
 
     private func transcribeWithWhisperKit(
@@ -362,7 +459,7 @@ final class TranscriptionService {
             temperatureIncrementOnFallback: 0.2,
             temperatureFallbackCount: 3,
             usePrefillPrompt: true,
-            usePrefillCache: promptTokens == nil,
+            usePrefillCache: promptTokens == nil && !detectLanguage,
             detectLanguage: detectLanguage,
             skipSpecialTokens: true,
             withoutTimestamps: true,

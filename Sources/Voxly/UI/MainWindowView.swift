@@ -448,6 +448,15 @@ struct MainWindowView: View {
                                             .background(Color.green.opacity(0.16), in: Capsule())
                                             .foregroundStyle(.green)
                                     }
+                                    if coordinator.transcriptionService.loadedVariant == variant,
+                                       case .ready = coordinator.transcriptionService.whisperStatus {
+                                        Text("Active")
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                                            .foregroundStyle(Color.accentColor)
+                                    }
                                 }
                                 Text(variant.descriptionText)
                                     .font(.caption)
@@ -502,6 +511,33 @@ struct MainWindowView: View {
                             SoundEffectManager.shared.play(.optionPicked)
                             settings.whisperModel = variant
                         }
+                    }
+
+                    if case .failed(let message) = coordinator.transcriptionService.whisperStatus {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            Spacer()
+                            Button("Retry") {
+                                SoundEffectManager.shared.play(.refreshAction)
+                                coordinator.transcriptionService.deleteCachedModel(
+                                    settings.whisperModel,
+                                    modelsDir: settings.modelsDirectoryURL
+                                )
+                                coordinator.transcriptionService.prepareWhisperModel(
+                                    settings.whisperModel,
+                                    modelsDir: settings.modelsDirectoryURL
+                                )
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
             } else if settings.backend == .groq {

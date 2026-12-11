@@ -185,7 +185,58 @@ enum SelfTestRunner {
         let cleanedVoiceRMS = sqrt(voiceRmsSum / 3200.0)
         check(cleanedVoiceRMS > 0.08 && cleanedVoiceRMS < 0.45, "Expected boosted voice RMS, got: \(cleanedVoiceRMS)")
 
-        print("All 16 VoxlySelfTest checks passed!")
+        // 16. Official Large v3 Turbo mapping & strict CoreML bundle integrity check
+        check(
+            WhisperModelVariant.largeV3Turbo.rawValue == "openai_whisper-large-v3-v20240930",
+            "Expected official v20240930 Large v3 Turbo variant, got: \(WhisperModelVariant.largeV3Turbo.rawValue)"
+        )
+
+        let tmpModelRoot = FileManager.default.temporaryDirectory.appendingPathComponent("voxly-model-test-\(UUID().uuidString)")
+        let mockBundle = tmpModelRoot.appendingPathComponent("openai_whisper-large-v3-v20240930")
+        let mockCache = tmpModelRoot.appendingPathComponent("cache")
+        defer { try? FileManager.default.removeItem(at: tmpModelRoot) }
+
+        let fm = FileManager.default
+        let requiredRelPaths = [
+            "config.json",
+            "generation_config.json",
+            "MelSpectrogram.mlmodelc/coremldata.bin",
+            "MelSpectrogram.mlmodelc/model.mil",
+            "AudioEncoder.mlmodelc/coremldata.bin",
+            "AudioEncoder.mlmodelc/model.mil",
+            "AudioEncoder.mlmodelc/weights/weight.bin",
+            "TextDecoder.mlmodelc/coremldata.bin",
+            "TextDecoder.mlmodelc/model.mil",
+            "TextDecoder.mlmodelc/weights/weight.bin"
+        ]
+        for rel in requiredRelPaths {
+            let fileURL = mockBundle.appendingPathComponent(rel)
+            try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("ok".utf8).write(to: fileURL)
+        }
+        check(
+            TranscriptionService.isCompleteModelBundle(at: mockBundle, cacheDownloadDir: mockCache) == true,
+            "Complete mock model bundle should pass integrity check"
+        )
+
+        // Any .incomplete cache file must reject bundle as incomplete
+        let incompleteMarker = mockCache.appendingPathComponent("TextDecoder.mlmodelc/weights/weight.bin.incomplete")
+        try fm.createDirectory(at: incompleteMarker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: incompleteMarker)
+        check(
+            TranscriptionService.isCompleteModelBundle(at: mockBundle, cacheDownloadDir: mockCache) == false,
+            "Bundle with .incomplete marker must fail integrity check"
+        )
+        try fm.removeItem(at: incompleteMarker)
+
+        // Missing MelSpectrogram.mlmodelc/model.mil must fail integrity check even when AudioEncoder exists
+        try fm.removeItem(at: mockBundle.appendingPathComponent("MelSpectrogram.mlmodelc/model.mil"))
+        check(
+            TranscriptionService.isCompleteModelBundle(at: mockBundle, cacheDownloadDir: mockCache) == false,
+            "Bundle missing MelSpectrogram/model.mil must fail integrity check"
+        )
+
+        print("All 17 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")
