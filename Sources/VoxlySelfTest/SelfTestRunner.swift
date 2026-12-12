@@ -236,7 +236,26 @@ enum SelfTestRunner {
             "Bundle missing MelSpectrogram/model.mil must fail integrity check"
         )
 
-        print("All 17 VoxlySelfTest checks passed!")
+        // 17. Urdu/Arabic script detection catches Urdu detections & Hinglish tech loanwords resolve cleanly
+        check(
+            TranscriptionService.isArabicOrUrduDetection(languageCode: "ur", text: "یہ کیسے کرنا ہے") == true,
+            "Expected Urdu language code to trigger Hindi recovery"
+        )
+        check(
+            TranscriptionService.isArabicOrUrduDetection(languageCode: "auto", text: "اور اس کا آسان") == true,
+            "Expected Arabic script text to trigger Hindi recovery"
+        )
+        check(
+            TranscriptionService.isArabicOrUrduDetection(languageCode: "en", text: "Hello world") == false,
+            "Plain English must not trigger Arabic/Urdu recovery"
+        )
+        let techHinglish = TextProcessor.transliterateDevanagariToHinglish("डोमेन और सबडोमेन होस्टिंग का आसान तरीका")
+        check(
+            techHinglish == "domain aur subdomain hosting ka aasan tareeka",
+            "Tech Hinglish failed: \(techHinglish)"
+        )
+
+        print("All 18 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

@@ -244,7 +244,13 @@ final class TextProcessor {
         "शॉर्टकट": "shortcut", "रिकॉर्ड": "record", "रिकॉर्डिंग": "recording",
         "हेल्लो": "hello", "हेलो": "hello", "ओके": "okay", "सॉरी": "sorry",
         "मैसेज": "message", "ईमेल": "email", "मीटिंग": "meeting", "प्रोजेक्ट": "project",
-        "सर्वर": "server", "डेटाबेस": "database", "द": "the", "इन": "in", "एंड": "and"
+        "सर्वर": "server", "डेटाबेस": "database", "द": "the", "इन": "in", "एंड": "and",
+        "डोमेन": "domain", "सबडोमेन": "subdomain", "होस्टिंग": "hosting", "सीक्रेट": "secret",
+        "सीक्रेट्स": "secrets", "ऑप्शन": "option", "ऑप्शंस": "options", "प्रॉब्लम": "problem",
+        "सिस्टम": "system", "मॉडल": "model", "इंस्टॉल": "install", "अकाउंट": "account",
+        "पासवर्ड": "password", "वेबसाइट": "website", "ब्राउज़र": "browser", "टर्मिनल": "terminal",
+        "एडमिन": "admin", "यूजर": "user", "एपीआई": "API", "डेटा": "data",
+        "मतलब": "matlab", "तरीका": "tareeka", "आसान": "aasan", "पूछना": "poochhna"
     ]
 
     private static let independentVowels: [UInt32: String] = [

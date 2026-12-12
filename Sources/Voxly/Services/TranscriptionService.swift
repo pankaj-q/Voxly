@@ -160,18 +160,12 @@ final class TranscriptionService {
                     userInfo: [NSLocalizedDescriptionKey: "Groq API key is missing. Add it in Settings → Engine."]
                 )
             }
-            let wavData = try Self.makeWAVData(from: samples)
-            let apiLanguage: String?
-            switch settings.languageCode {
-            case "auto", "hinglish": apiLanguage = nil
-            default: apiLanguage = settings.languageCode
-            }
-            return try await transcribeWithOpenAICompatibleAPI(
-                wavData: wavData,
+            return try await transcribeCloudWithHindiGuard(
+                samples: samples,
                 endpoint: URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!,
                 apiKey: key,
                 model: "whisper-large-v3-turbo",
-                language: apiLanguage
+                languageCode: settings.languageCode
             )
 
         case .openAI:
@@ -183,20 +177,46 @@ final class TranscriptionService {
                     userInfo: [NSLocalizedDescriptionKey: "OpenAI API key is missing. Add it in Settings → Engine."]
                 )
             }
-            let wavData = try Self.makeWAVData(from: samples)
-            let apiLanguage: String?
-            switch settings.languageCode {
-            case "auto", "hinglish": apiLanguage = nil
-            default: apiLanguage = settings.languageCode
-            }
-            return try await transcribeWithOpenAICompatibleAPI(
-                wavData: wavData,
+            return try await transcribeCloudWithHindiGuard(
+                samples: samples,
                 endpoint: URL(string: "https://api.openai.com/v1/audio/transcriptions")!,
                 apiKey: key,
                 model: "gpt-4o-mini-transcribe",
-                language: apiLanguage
+                languageCode: settings.languageCode
             )
         }
+    }
+
+    private func transcribeCloudWithHindiGuard(
+        samples: [Float],
+        endpoint: URL,
+        apiKey: String,
+        model: String,
+        languageCode: String
+    ) async throws -> String {
+        let wavData = try Self.makeWAVData(from: samples)
+        let apiLanguage: String? = (languageCode == "auto" || languageCode == "hinglish") ? nil : languageCode
+        let primary = try await transcribeWithOpenAICompatibleAPI(
+            wavData: wavData,
+            endpoint: endpoint,
+            apiKey: apiKey,
+            model: model,
+            language: apiLanguage
+        )
+        if (languageCode == "auto" || languageCode == "hinglish"),
+           Self.containsArabicScript(primary) {
+            let forcedHindi = try await transcribeWithOpenAICompatibleAPI(
+                wavData: wavData,
+                endpoint: endpoint,
+                apiKey: apiKey,
+                model: model,
+                language: "hi"
+            )
+            if !forcedHindi.isEmpty && !Self.containsArabicScript(forcedHindi) {
+                return forcedHindi
+            }
+        }
+        return primary
     }
 
     // MARK: - WhisperKit Loader (Serialized & GPU-accelerated)
@@ -362,88 +382,91 @@ final class TranscriptionService {
         var bestText = extractVerifiedText(bestResults)
         let detectedLang = bestResults.first?.language ?? ""
 
-        // Guard against misdetected languages on short or Indian-accented speech when using auto/hinglish
+        // Guard against misdetected languages (especially Urdu/Arabic script instead of Hindi, or false European guesses)
         if settings.whisperModel.isMultilingual && shouldDetectLanguage {
             let bestLogProb = meanLogProb(bestResults)
+            let isArabicOrUrdu = Self.isArabicOrUrduDetection(languageCode: detectedLang, text: bestText)
 
             if settings.languageCode == "hinglish" {
-                // Hinglish only permits English ("en") or Hindi ("hi")
-                let needsRecovery = (detectedLang != "en" && detectedLang != "hi")
-                    || Self.containsArabicScript(bestText)
-                    || bestText.isEmpty
-                    || bestLogProb < -0.60
-
-                if needsRecovery {
-                    let enResults = try await kit.transcribe(
-                        audioArray: samples,
-                        decodeOptions: makeDecodingOptions(
-                            language: "en",
-                            detectLanguage: false,
-                            promptTokens: buildPromptTokens(kit: kit, settings: settings)
-                        )
-                    )
-                    let enText = extractVerifiedText(enResults)
-                    let enScore = meanLogProb(enResults)
-
-                    var chosenResults = enResults
-                    var chosenText = enText
-                    var chosenScore = enScore
-
-                    let checkHindi = Self.containsArabicScript(bestText)
-                        || ["hi", "ur", "mr", "ne", "pa", "ar"].contains(detectedLang)
-                        || detectedLang != "en"
-                    if checkHindi {
-                        let hiResults = try await kit.transcribe(
-                            audioArray: samples,
-                            decodeOptions: makeDecodingOptions(
-                                language: "hi",
-                                detectLanguage: false,
-                                promptTokens: buildPromptTokens(kit: kit, settings: settings)
-                            )
-                        )
-                        let hiText = extractVerifiedText(hiResults)
-                        let hiScore = meanLogProb(hiResults)
-                        if !hiText.isEmpty && !Self.containsArabicScript(hiText) &&
-                            (chosenText.isEmpty || hiScore > chosenScore + 0.05) {
-                            chosenResults = hiResults
-                            chosenText = hiText
-                            chosenScore = hiScore
+                if isArabicOrUrdu || ["mr", "ne", "pa"].contains(detectedLang) {
+                    // Spoken Hindi/Hinglish detected as Urdu/Indic script -> decode directly as Hindi ("hi")
+                    let hiPass = try await decodeForcedLanguage("hi", kit: kit, settings: settings, samples: samples)
+                    if !hiPass.text.isEmpty && !Self.containsArabicScript(hiPass.text) {
+                        bestResults = hiPass.results
+                        bestText = hiPass.text
+                    } else {
+                        let enPass = try await decodeForcedLanguage("en", kit: kit, settings: settings, samples: samples)
+                        if !enPass.text.isEmpty {
+                            bestResults = enPass.results
+                            bestText = enPass.text
                         }
                     }
+                } else if (detectedLang != "en" && detectedLang != "hi") || bestText.isEmpty || bestLogProb < -0.60 {
+                    // Outside en/hi or weak confidence -> compare forced English vs Hindi and keep highest-scoring non-Arabic output
+                    let enPass = try await decodeForcedLanguage("en", kit: kit, settings: settings, samples: samples)
+                    let hiPass = try await decodeForcedLanguage("hi", kit: kit, settings: settings, samples: samples)
 
-                    if !chosenText.isEmpty &&
-                        (detectedLang != "en" && detectedLang != "hi" || Self.containsArabicScript(bestText) || bestText.isEmpty || chosenScore > bestLogProb + 0.10) {
-                        bestResults = chosenResults
-                        bestText = chosenText
+                    var chosen = enPass
+                    if !hiPass.text.isEmpty && !Self.containsArabicScript(hiPass.text) &&
+                        (chosen.text.isEmpty || hiPass.score > chosen.score + 0.05) {
+                        chosen = hiPass
+                    }
+                    if !chosen.text.isEmpty &&
+                        ((detectedLang != "en" && detectedLang != "hi") || bestText.isEmpty || chosen.score > bestLogProb + 0.10) {
+                        bestResults = chosen.results
+                        bestText = chosen.text
                     }
                 }
             } else if settings.languageCode == "auto" {
-                // Common short/accented English false-positive languages in Whisper
-                let falsePositiveLangs: Set<String> = [
-                    "nl", "cy", "nn", "la", "mi", "haw", "jw", "su", "yo", "sn", "so", "tg", "af", "fy", "lb", "br", "gd", "mt"
-                ]
-                let isShortClip = samples.count < 16_000 * 4
-                let suspiciousLang = falsePositiveLangs.contains(detectedLang) || (isShortClip && bestLogProb < -0.55)
-                if suspiciousLang && detectedLang != "en" {
-                    let enResults = try await kit.transcribe(
-                        audioArray: samples,
-                        decodeOptions: makeDecodingOptions(
-                            language: "en",
-                            detectLanguage: false,
-                            promptTokens: buildPromptTokens(kit: kit, settings: settings)
-                        )
-                    )
-                    let enText = extractVerifiedText(enResults)
-                    let enScore = meanLogProb(enResults)
-                    if !enText.isEmpty && (falsePositiveLangs.contains(detectedLang) || enScore >= bestLogProb - 0.08) {
-                        bestResults = enResults
-                        bestText = enText
+                if isArabicOrUrdu {
+                    // Never emit Urdu/Arabic script in Auto mode when user speaks Hindi; re-decode forced as Hindi ("hi")
+                    let hiPass = try await decodeForcedLanguage("hi", kit: kit, settings: settings, samples: samples)
+                    if !hiPass.text.isEmpty && !Self.containsArabicScript(hiPass.text) {
+                        bestResults = hiPass.results
+                        bestText = hiPass.text
+                    } else {
+                        let enPass = try await decodeForcedLanguage("en", kit: kit, settings: settings, samples: samples)
+                        if !enPass.text.isEmpty {
+                            bestResults = enPass.results
+                            bestText = enPass.text
+                        }
+                    }
+                } else {
+                    // Common short/accented English false-positive languages in Whisper
+                    let falsePositiveLangs: Set<String> = [
+                        "nl", "cy", "nn", "la", "mi", "haw", "jw", "su", "yo", "sn", "so", "tg", "af", "fy", "lb", "br", "gd", "mt"
+                    ]
+                    let isShortClip = samples.count < 16_000 * 4
+                    let suspiciousLang = falsePositiveLangs.contains(detectedLang) || (isShortClip && bestLogProb < -0.55)
+                    if suspiciousLang && detectedLang != "en" {
+                        let enPass = try await decodeForcedLanguage("en", kit: kit, settings: settings, samples: samples)
+                        if !enPass.text.isEmpty && (falsePositiveLangs.contains(detectedLang) || enPass.score >= bestLogProb - 0.08) {
+                            bestResults = enPass.results
+                            bestText = enPass.text
+                        }
                     }
                 }
             }
         }
 
         return stripWhisperArtifacts(bestText, results: bestResults)
+    }
+
+    private func decodeForcedLanguage(
+        _ language: String,
+        kit: WhisperKit,
+        settings: AppSettings,
+        samples: [Float]
+    ) async throws -> (results: [TranscriptionResult], text: String, score: Float) {
+        let results = try await kit.transcribe(
+            audioArray: samples,
+            decodeOptions: makeDecodingOptions(
+                language: language,
+                detectLanguage: false,
+                promptTokens: buildPromptTokens(kit: kit, settings: settings)
+            )
+        )
+        return (results, extractVerifiedText(results), meanLogProb(results))
     }
 
     private func makeDecodingOptions(
@@ -543,8 +566,19 @@ final class TranscriptionService {
         return cleaned
     }
 
-    private static func containsArabicScript(_ text: String) -> Bool {
-        text.unicodeScalars.contains { (0x0600...0x06FF).contains($0.value) }
+    static func isArabicOrUrduDetection(languageCode: String, text: String) -> Bool {
+        let blockedLangs: Set<String> = ["ur", "ar", "ps", "sd", "fa", "ug"]
+        return blockedLangs.contains(languageCode.lowercased()) || containsArabicScript(text)
+    }
+
+    static func containsArabicScript(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (0x0600...0x06FF).contains(v)
+                || (0x0750...0x077F).contains(v)
+                || (0xFB50...0xFDFF).contains(v)
+                || (0xFE70...0xFEFF).contains(v)
+        }
     }
 
     // MARK: - Apple Speech Fallback
