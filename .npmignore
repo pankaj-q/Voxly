@@ -4,6 +4,8 @@
 Sources/
 dist/
 tests/
+website/
+vercel.json
 Package.swift
 Package.resolved
 scripts/build_app.sh

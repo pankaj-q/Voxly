@@ -152,15 +152,25 @@ Open **Voxly → Permissions** from the menu bar icon (`〰`) to grant:
 ### Local Build & Self-Tests
 
 ```bash
-# Run Swift core unit checks (19 checks)
+# Run Swift core unit checks (22 checks)
 swift run VoxlySelfTest
 
-# Run Node CLI tests
+# Run Node CLI tests (3 tests)
 npm run test:cli
 
 # Build, install to /Applications/Voxly.app, and launch locally
 ./scripts/release.sh
 ```
+
+### Website Deployment (Vercel)
+
+Static landing & documentation pages live in [`website/`](website/) (`index.html`, `docs.html`, `styles.css`, `app.js`) with [`vercel.json`](vercel.json) pre-configured so Vercel deploys `website/` directly and skips the macOS-only `package.json` install:
+
+```bash
+# Deploy directly from CLI (after `npx vercel login`)
+npx vercel --prod
+```
+Or import `github.com/pankaj-q/Voxly` in the Vercel Dashboard with **no extra build settings needed**.
 
 ### Publishing Updates (`patch` / `minor` / `major`)
 

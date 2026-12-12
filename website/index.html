@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voxly — Voice-to-Text for macOS</title>
+  <meta name="description" content="Private, ultra-fast macOS menu bar dictation with WhisperKit CoreML, Apple Speech, and bilingual Hinglish support. Paste cleanly at your cursor in any app." />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="nav-inner">
+      <a class="brand" href="./">
+        <span class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </span>
+        <span>Voxly</span>
+        <span class="version-pill" data-latest-version>v1.0.3</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main navigation">
+        <a class="hide-mobile" href="#preview">App Preview</a>
+        <a class="hide-mobile" href="#features">Features</a>
+        <a class="hide-mobile" href="#hinglish">Hinglish</a>
+        <a href="./docs.html">Documentation</a>
+        <a class="hide-mobile" href="https://github.com/pankaj-q/Voxly" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="nav-cta" data-download-link href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly.app.tar.gz">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-eyebrow hero-stagger">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>macOS 15.0+ · Apple Silicon · Free &amp; Open Source</span>
+        </div>
+
+        <h1 class="hero-stagger">
+          Speak cleanly. Paste <em class="hl-mark">anywhere</em> on your Mac.
+        </h1>
+
+        <p class="hero-sub hero-stagger">
+          A quiet native Swift menu bar app for terminals, AI prompts, and editors. Hold your hotkey, speak in <strong>English</strong> or <strong>Hinglish</strong>, and review clean pasted text before you press Return.
+        </p>
+
+        <div class="install-bar hero-stagger">
+          <a
+            class="btn-primary"
+            data-download-link
+            href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly.app.tar.gz"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span data-download-label>Download for Mac (v1.0.3)</span>
+          </a>
+
+          <div class="cmd-box" role="region" aria-label="Install via npm">
+            <span class="cmd-prompt">$</span>
+            <code>npm install -g voxly &amp;&amp; voxly</code>
+            <button type="button" class="copy-btn" data-copy-text="npm install -g voxly && voxly">
+              <span data-copy-label>Copy</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="hero-links hero-stagger">
+          <a href="./docs.html">Read Documentation →</a>
+          <span>·</span>
+          <a href="#preview">See App UI</a>
+          <span>·</span>
+          <span>5 global hotkeys · 0 accidental Enter sends</span>
+        </div>
+
+        <p class="gatekeeper-note hero-stagger">
+          Terminal install via <code>npm</code> avoids macOS browser quarantine warnings. If downloading <code>.tar.gz</code> directly in a browser, move <code>Voxly.app</code> to Applications and allow it once in <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>.
+        </p>
+
+        <div class="demo-wrap hero-stagger">
+          <div class="demo-frame">
+            <div class="demo-topbar">
+              <div class="window-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <div class="demo-tabs" role="tablist" aria-label="Dictation language examples">
+                <button type="button" class="demo-tab active" data-demo-mode="english">English</button>
+                <button type="button" class="demo-tab" data-demo-mode="hinglish">Hinglish</button>
+                <button type="button" class="demo-tab" data-demo-mode="developer">Developer</button>
+              </div>
+            </div>
+
+            <div class="voice-stage" id="voice-stage">
+              <div class="mic-trigger-wrap">
+                <div class="mic-orb-shell">
+                  <span class="mic-ring" aria-hidden="true"></span>
+                  <span class="mic-ring ring-2" aria-hidden="true"></span>
+                  <button
+                    type="button"
+                    class="mic-btn"
+                    id="voice-test-btn"
+                    aria-label="Hold or click to test voice recording wave"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="2" width="6" height="11" rx="3" />
+                      <path d="M5 10v1a7 7 0 0 0 14 0v-1" />
+                      <line x1="12" y1="18" x2="12" y2="22" />
+                    </svg>
+                  </button>
+                </div>
+                <div class="mic-meta">
+                  <span class="mic-title" id="voice-stage-title">Hold or click to simulate voice capture</span>
+                  <span class="mic-sub" id="voice-stage-sub">80 Hz HPF · RMS Speech Normalization</span>
+                </div>
+              </div>
+
+              <div class="voice-spectrum" id="voice-spectrum" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+              </div>
+            </div>
+
+            <div class="prompt-card">
+              <div class="prompt-app-label">
+                <span id="demo-app-name">Claude · Prompt</span>
+                <span id="demo-mode-label">English (en)</span>
+              </div>
+
+              <div class="prompt-text-area" aria-live="polite">
+                <span id="demo-output"></span><span class="cursor-caret" aria-hidden="true"></span>
+              </div>
+
+              <div class="prompt-footer">
+                <div class="hud-pill" id="demo-hud">
+                  <div class="hud-bars" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                  <span id="demo-hud-state">Listening…</span>
+                </div>
+                <span>Hold <kbd>Right ⌘</kbd> to dictate · Press <kbd>Return</kbd> yourself</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="facts-band" id="facts" aria-label="Verified technical facts">
+      <div class="container">
+        <div class="facts-grid" data-reveal>
+          <div class="fact-cell">
+            <span class="fact-kicker">Footprint</span>
+            <div class="fact-number">3.7 MB</div>
+            <p class="fact-desc">Compact npm download expanding to a <strong>9.8 MB</strong> native Swift app — zero Electron overhead.</p>
+          </div>
+
+          <div class="fact-cell">
+            <span class="fact-kicker">Audio DSP</span>
+            <div class="fact-number">80 Hz</div>
+            <p class="fact-desc">Pre-warmed pipeline strips DC offset, cuts desk/fan rumble, and normalizes speech RMS.</p>
+          </div>
+
+          <div class="fact-cell">
+            <span class="fact-kicker">Engines</span>
+            <div class="fact-number">4 Backends</div>
+            <p class="fact-desc">Local CoreML WhisperKit (Tiny.en to Large v3 Turbo), Apple Speech, Groq, or OpenAI.</p>
+          </div>
+
+          <div class="fact-cell">
+            <span class="fact-kicker">HUD &amp; Audio</span>
+            <div class="fact-number">28 Cues</div>
+            <p class="fact-desc">Bundled Kenney UI sounds with per-action selection plus <strong>3 luminous HUD styles</strong>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="preview">
+      <div class="container">
+        <div class="section-header" data-reveal>
+          <div class="section-label">Inside the App</div>
+          <h2>Designed to stay <em class="hl-mark">out of your way</em> until you speak.</h2>
+          <p>Voxly lives quietly in your macOS menu bar with a clean SwiftUI dashboard for models, transcripts, dictionary snippets, and hotkeys — while the floating 5-bar waveform HUD tracks your voice right at your cursor.</p>
+        </div>
+
+        <div class="app-showcase-frame" data-reveal>
+          <img
+            class="app-showcase-img"
+            src="./voxly-app-preview.png"
+            width="2160"
+            height="1340"
+            alt="Voxly native macOS application window showing Sidebar navigation, Home dashboard stats, Recent Transcripts list, and the Floating 5-bar waveform HUD pill"
+          />
+        </div>
+
+        <div class="showcase-captions" data-reveal>
+          <div class="caption-pill">
+            <strong>Menu Bar Dashboard</strong>
+            <span>Check cached local CoreML models, search recent transcripts with 1-click Copy, and install npm updates from the sidebar.</span>
+          </div>
+          <div class="caption-pill">
+            <strong>Floating 5-Bar HUD</strong>
+            <span>Appears cleanly while holding <kbd>Fn</kbd>, <kbd>Right ⌥</kbd>, or <kbd>Right ⌘</kbd> — or choose Glowing Orb or Pulse Bar styles.</span>
+          </div>
+          <div class="caption-pill">
+            <strong>Clipboard-Safe Paste</strong>
+            <span>Inserts formatted text into Claude, Cursor, Terminal, or Notes and restores your previous clipboard automatically.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header" data-reveal>
+          <div class="section-label">Architecture</div>
+          <h2>Built like a <span class="hl-underline">native Mac tool</span>, not a browser wrapper.</h2>
+          <p>Compiled directly in Swift 6 for Apple Silicon with local Metal/CoreML GPU inference, studio audio filtering, and clean cursor insertion.</p>
+        </div>
+
+        <div class="feature-grid" data-reveal>
+          <div class="feature-cell">
+            <div class="feature-index">01</div>
+            <h3>Global Hotkeys Without Friction</h3>
+            <p>Trigger from anywhere with <kbd>Fn</kbd>, <kbd>Right ⌥</kbd>, <kbd>Right ⌘</kbd>, <kbd>⌥Space</kbd>, or <kbd>⌃Space</kbd>. Hold to talk or double-tap to lock hands-free.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-index">02</div>
+            <h3>Private On-Device WhisperKit</h3>
+            <p>Runs CoreML models on Apple Silicon GPU/CPU — from compact 75 MB Tiny.en up to the official 4-layer Large v3 Turbo.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-index">03</div>
+            <h3>Clean Studio Audio Filter</h3>
+            <p>Pre-warmed capture strips DC offset, applies an 80 Hz high-pass filter, and normalizes speech RMS so keyboard clicks don't ruin gain.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-index">04</div>
+            <h3>Paste-Only Control</h3>
+            <p>Voxly never fires Enter on your behalf unless you explicitly turn it on. Your dictated prompt stays ready for your review.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-index">05</div>
+            <h3>Rules, Dictionary &amp; Snippets</h3>
+            <p>Strip fillers offline, speak formatting cues like <em>"new line"</em> or <em>"scratch that"</em>, and map custom technical terms or full snippets.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-index">06</div>
+            <h3>Custom Sounds &amp; 1-Click Updates</h3>
+            <p>Pick per-action Kenney or custom audio cues (<code>.wav</code>, <code>.mp3</code>, <code>.aiff</code>), and check or install new npm releases from the sidebar.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="hinglish">
+      <div class="container">
+        <div class="split-grid" data-reveal>
+          <div class="card-minimal">
+            <div class="section-label">Bilingual Mode</div>
+            <h2>
+              Speak English or Hindi.<br /><em class="hl-mark">Never switch keyboards.</em>
+            </h2>
+            <p style="margin:0 0 20px; color:var(--ink-secondary); font-size:15.5px;">
+              In <strong>Hinglish</strong> mode, English sentences stay crisp English while spoken Hindi is automatically normalized into clean Roman Hinglish — guarding against Urdu/Arabic script and European false positives.
+            </p>
+            <a href="./docs.html#hinglish" style="font-size:14.5px; font-weight:600; border-bottom:1.5px solid var(--ink);">
+              Explore Hinglish &amp; Auto-detect docs →
+            </a>
+          </div>
+
+          <div class="card-minimal lang-row">
+            <div class="lang-item">
+              <div class="lang-meta">
+                <span>SPOKEN ENGLISH · HINGLISH MODE</span>
+                <span>→ EN</span>
+              </div>
+              <div class="lang-output">"Keep the folder structure clean and run the self-test suite."</div>
+            </div>
+            <div class="lang-item">
+              <div class="lang-meta">
+                <span>SPOKEN HINDI · HINGLISH MODE</span>
+                <span>→ ROMAN HINGLISH</span>
+              </div>
+              <div class="lang-output">"Bhai, is domain aur subdomain setup ko check kar do."</div>
+            </div>
+            <div class="lang-item">
+              <div class="lang-meta">
+                <span>SPOKEN HINDI · AUTO MODE</span>
+                <span>→ HINDI (NEVER URDU)</span>
+              </div>
+              <div class="lang-output">"डोमेन और सबडोमेन होस्टिंग का आसान तरीका बताओ।"</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-header" data-reveal>
+          <div class="section-label">Quick Setup</div>
+          <h2>From Terminal to cursor in <em>under a minute.</em></h2>
+        </div>
+
+        <div class="steps-grid" data-reveal>
+          <div class="step-card">
+            <div class="step-num">01 / INSTALL</div>
+            <h3>Install via npm or Archive</h3>
+            <p>Run <code>npm install -g voxly &amp;&amp; voxly</code> or download the <code>.tar.gz</code> release and drag <code>Voxly.app</code> to Applications.</p>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">02 / PERMISSIONS</div>
+            <h3>Grant Three Mac Toggles</h3>
+            <p>Open <strong>Voxly → Permissions</strong> in the menu bar to enable Microphone, Accessibility (⌘V paste), and Input Monitoring.</p>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">03 / DICTATE</div>
+            <h3>Choose Engine &amp; Speak</h3>
+            <p>Pick WhisperKit, Apple Speech, Groq, or OpenAI, hold your hotkey inside any app, release to paste, and press Return yourself.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>Voxly · Native macOS 15+ Apple Silicon Voice-to-Text · MIT License</div>
+      <div class="footer-links">
+        <a href="./docs.html">Documentation</a>
+        <a href="./docs.html#cli">CLI Commands</a>
+        <a href="https://www.npmjs.com/package/voxly" target="_blank" rel="noopener noreferrer">npm</a>
+        <a href="https://github.com/pankaj-q/Voxly/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/pankaj-q/Voxly" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Documentation — Voxly for macOS</title>
+  <meta name="description" content="Complete user manual for Voxly: installation, macOS permissions, hotkeys, WhisperKit models, bilingual Hinglish mode, CLI commands, and updates." />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="nav-inner">
+      <a class="brand" href="./">
+        <span class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </span>
+        <span>Voxly</span>
+        <span class="version-pill" data-latest-version>v1.0.3</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Documentation navigation">
+        <a href="./">Overview</a>
+        <a class="active" href="./docs.html">Documentation</a>
+        <a class="hide-mobile" href="https://github.com/pankaj-q/Voxly" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="nav-cta" data-download-link href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly.app.tar.gz">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="docs-layout">
+    <aside class="docs-sidebar" aria-label="Table of contents">
+      <div class="docs-sidebar-title">User Guide</div>
+      <a href="#requirements" class="active">System Requirements</a>
+      <a href="#install">Installation</a>
+      <a href="#permissions">macOS Permissions</a>
+      <a href="#hotkeys">Hotkeys &amp; Modes</a>
+      <a href="#engines">Engines &amp; Models</a>
+      <a href="#hinglish">Hinglish Mode</a>
+      <a href="#cleanup">Cleanup &amp; Dictionary</a>
+      <a href="#sounds">HUD &amp; Sounds</a>
+      <a href="#cli">CLI &amp; Updates</a>
+      <a href="#privacy">Privacy &amp; Telemetry</a>
+    </aside>
+
+    <article class="docs-content">
+      <h1>Voxly Documentation</h1>
+      <p class="docs-lead">
+        Everything you need to install, configure, dictate, and keep Voxly up to date on your Mac.
+      </p>
+
+      <section id="requirements">
+        <h2>System Requirements</h2>
+        <table class="docs-table">
+          <thead>
+            <tr>
+              <th>Component</th>
+              <th>Requirement</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Operating System</td>
+              <td>macOS 15.0 (Sequoia) or newer (macOS 26 supported)</td>
+            </tr>
+            <tr>
+              <td>Chip / Architecture</td>
+              <td>Apple Silicon (<code>arm64</code> — M1, M2, M3, M4 series)</td>
+            </tr>
+            <tr>
+              <td>Windows / Linux</td>
+              <td>Not supported (uses native Apple CoreAudio, SwiftUI, <code>CGEvent</code>, CoreML &amp; Apple Speech)</td>
+            </tr>
+            <tr>
+              <td>Disk Space</td>
+              <td>9.8 MB for app bundle; 75 MB–1.5 GB optional for local WhisperKit models</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="install">
+        <h2>Installation</h2>
+
+        <h3>Option A — Install via npm (Recommended)</h3>
+        <p>Installing from Terminal avoids Safari/Chrome quarantine attributes and installs <code>Voxly.app</code> directly into <code>/Applications</code> (or <code>~/Applications</code> if <code>/Applications</code> is read-only).</p>
+        <pre><code>npm install -g voxly
+voxly</code></pre>
+        <p>Or launch without a permanent global CLI install using <code>npx</code>:</p>
+        <pre><code>npx voxly</code></pre>
+
+        <h3>Option B — Direct Browser Download</h3>
+        <p>
+          Download <a data-download-link href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly.app.tar.gz" style="text-decoration:underline;">Voxly.app.tar.gz</a>, extract it, and drag <code>Voxly.app</code> into your <strong>Applications</strong> folder.
+        </p>
+        <div class="callout">
+          <strong>macOS Note:</strong> Because Voxly uses free ad-hoc signing rather than a paid Apple Developer ID certificate, downloading through a web browser may show a security prompt on first open. Go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong> once to allow it.
+        </div>
+      </section>
+
+      <section id="permissions">
+        <h2>macOS Permissions</h2>
+        <p>Click the waveform icon (<code>〰</code>) in the menu bar → <strong>Open Voxly… → Permissions</strong> and enable:</p>
+        <ol>
+          <li><strong>Microphone</strong> — Required to capture voice audio.</li>
+          <li><strong>Accessibility</strong> — Required so Voxly can paste transcribed text (<code>⌘V</code>) cleanly into terminals, browsers, editors, and chat apps.</li>
+          <li><strong>Input Monitoring</strong> — Required for reliable global hotkey detection (<kbd>Fn</kbd>, <kbd>Right ⌥</kbd>, <kbd>Right ⌘</kbd>) across every app.</li>
+          <li><strong>Speech Recognition</strong> <em>(Optional)</em> — Only requested if you choose the built-in Apple Speech engine.</li>
+        </ol>
+
+        <div class="callout">
+          <strong>Using <kbd>Fn</kbd> (Globe) Key:</strong> Open <strong>System Settings → Keyboard</strong> and set <em>"Press 🌐 key to"</em> → <strong>Do Nothing</strong> so macOS does not open the Emoji picker when holding <kbd>Fn</kbd>.
+        </div>
+
+        <p>
+          If you update Voxly to a newer version and macOS stops auto-pasting, remove the older entry (<code>−</code>) in <strong>System Settings → Privacy &amp; Security → Accessibility</strong>, add <code>/Applications/Voxly.app</code> (<code>+</code>), and click <strong>Quit &amp; Reopen</strong> inside Voxly's Permissions tab.
+        </p>
+      </section>
+
+      <section id="hotkeys">
+        <h2>Hotkeys &amp; Recording Modes</h2>
+        <p>Configure your trigger under <strong>Shortcuts &amp; Audio</strong> or from the menu bar dropdown:</p>
+        <ul>
+          <li><strong>Presets:</strong> <kbd>Fn (Globe)</kbd>, <kbd>Right ⌥</kbd>, <kbd>Right ⌘</kbd>, <kbd>⌥Space</kbd>, <kbd>⌃Space</kbd></li>
+          <li><strong>Hold to Talk + Double-Tap Lock:</strong> Hold to speak and release to paste; double-tap for hands-free dictation and tap again to finish.</li>
+          <li><strong>Hold to Talk Only:</strong> Strict push-to-talk.</li>
+          <li><strong>Tap to Start / Tap to Stop:</strong> Single tap toggles listening. Press <kbd>Esc</kbd> anytime to cancel without pasting.</li>
+        </ul>
+        <p>By default, <strong>Automatically press Return to send after pasting</strong> is turned <strong>OFF</strong> — Voxly pastes your text cleanly at the cursor so you stay in control of sending.</p>
+      </section>
+
+      <section id="engines">
+        <h2>Speech Engines &amp; Models</h2>
+        <p>Switch transcription backends in <strong>Engine &amp; Models</strong>:</p>
+        <table class="docs-table">
+          <thead>
+            <tr>
+              <th>Engine</th>
+              <th>Offline?</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>WhisperKit (Local CoreML)</td>
+              <td>Yes</td>
+              <td>Runs on Apple Silicon CPU/GPU. Includes <code>Tiny.en</code> (~75 MB), <code>Base</code> (~145 MB), <code>Small</code> (~480 MB), and official 4-layer <code>Large v3 Turbo</code> (~1.5 GB).</td>
+            </tr>
+            <tr>
+              <td>Apple Speech</td>
+              <td>Built-in</td>
+              <td>Zero model download required. Uses macOS speech recognition.</td>
+            </tr>
+            <tr>
+              <td>Groq Whisper</td>
+              <td>Cloud API</td>
+              <td>Fast <code>whisper-large-v3-turbo</code> API using your own Groq API key.</td>
+            </tr>
+            <tr>
+              <td>OpenAI Whisper</td>
+              <td>Cloud API</td>
+              <td>Uses <code>gpt-4o-mini-transcribe</code> with your own OpenAI API key.</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="hinglish">
+        <h2>Bilingual Hinglish Mode</h2>
+        <p>Select <strong>Hinglish (English→EN, Hindi→Hinglish)</strong> under <strong>Engine &amp; Models → Spoken Language</strong> (works with any Multilingual WhisperKit model such as <code>Small Multilingual</code> or <code>Large v3 Turbo</code>):</p>
+        <ul>
+          <li>Spoken English stays clean, standard English.</li>
+          <li>Spoken Hindi is transliterated cleanly into natural Roman Hinglish (e.g., <em>"Bhai, ye auth bug fix kar do"</em>).</li>
+          <li>Urdu/Arabic script misdetections are automatically caught and re-decoded as Hindi in both <strong>Hinglish</strong> and <strong>Auto-detect</strong> modes.</li>
+        </ul>
+      </section>
+
+      <section id="cleanup">
+        <h2>Smart Cleanup, Dictionary &amp; Snippets</h2>
+        <ul>
+          <li><strong>Smart Rules (Offline):</strong> Removes hesitation fillers (<em>um, uh, erm</em>), collapses stutters, and respects spoken commands: <em>"new line"</em>, <em>"new paragraph"</em>, and <em>"scratch that"</em>.</li>
+          <li><strong>Apple Intelligence (macOS 26+) &amp; Cloud LLM:</strong> Polishes punctuation and self-corrections while validating outputs so AI never answers your prompt or drops sentence openings.</li>
+          <li><strong>Dictionary &amp; Snippets:</strong> Add word replacements (e.g., <code>voxly app</code> → <code>Voxly</code>) or full phrase triggers.</li>
+        </ul>
+      </section>
+
+      <section id="sounds">
+        <h2>HUD Styles &amp; UI Sound Effects</h2>
+        <p>Under <strong>Shortcuts &amp; Audio</strong> you can:</p>
+        <ul>
+          <li>Switch the floating indicator between <strong>5-Bar Waveform</strong>, <strong>Glowing Orb</strong>, and <strong>Glowing Bar</strong>.</li>
+          <li>Enable or disable UI click sounds globally, or customize individual sounds for all 11 UI events using macOS system sounds, 28 bundled <strong>Kenney</strong> sounds, or your own audio files.</li>
+        </ul>
+      </section>
+
+      <section id="cli">
+        <h2>CLI Commands &amp; Updating</h2>
+        <p>Use the <code>voxly</code> command from Terminal:</p>
+        <pre><code>voxly              # Ensure Voxly.app is installed/updated and launch it
+voxly install      # Extract Voxly.app into /Applications (or ~/Applications)
+voxly status       # Show installed bundle path, version, build, and PID
+voxly doctor       # Check macOS version, arm64 arch, signature, and permissions
+voxly update       # Upgrade to the latest published npm release
+voxly stop         # Quit the running background app
+voxly uninstall    # Stop Voxly and remove Voxly.app from Applications</code></pre>
+        <p>Inside the app, click <strong>Check Updates</strong> at the bottom of the sidebar. If a newer release exists on npm, an <strong>Update</strong> button appears right beside it to download, verify SHA-512/SHA-256 &amp; codesign integrity, swap the app, and relaunch automatically.</p>
+      </section>
+
+      <section id="privacy">
+        <h2>Privacy &amp; Anonymous Telemetry</h2>
+        <p>
+          When using local WhisperKit models, all audio recording and speech transcription run strictly on your Mac. Dictated text, audio clips, clipboard snapshots, dictionary entries, and API keys are never sent to telemetry.
+        </p>
+        <p>
+          To help understand active versions and model errors, Voxly sends anonymous lifecycle events using a random local UUID. You can opt out anytime inside <strong>Shortcuts &amp; Audio → Share anonymous usage &amp; crash stats</strong>, or set <code>VOXLY_NO_TELEMETRY=1</code> for CLI commands.
+        </p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>Voxly · Native macOS 15+ Apple Silicon Voice-to-Text · MIT License</div>
+      <div class="footer-links">
+        <a href="./">Overview</a>
+        <a href="https://www.npmjs.com/package/voxly" target="_blank" rel="noopener noreferrer">npm</a>
+        <a href="https://github.com/pankaj-q/Voxly/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/pankaj-q/Voxly" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

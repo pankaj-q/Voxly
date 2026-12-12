@@ -1,0 +1,325 @@
+const FALLBACK_VERSION = "1.0.3";
+const RELEASES_BASE = "https://github.com/pankaj-q/Voxly/releases";
+
+async function syncLatestVersion() {
+  const versionBadges = document.querySelectorAll("[data-latest-version]");
+  const downloadButtons = document.querySelectorAll("[data-download-link]");
+
+  const applyVersion = (ver, tarballHref) => {
+    versionBadges.forEach((el) => {
+      el.textContent = `v${ver}`;
+    });
+    downloadButtons.forEach((el) => {
+      if (tarballHref) {
+        el.setAttribute("href", tarballHref);
+      }
+      const label = el.querySelector("[data-download-label]");
+      if (label) {
+        label.textContent = `Download for Mac (v${ver})`;
+      }
+    });
+  };
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch("https://registry.npmjs.org/voxly/latest", {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+    clearTimeout(timer);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.version) {
+      applyVersion(
+        data.version,
+        `${RELEASES_BASE}/download/v${encodeURIComponent(data.version)}/Voxly.app.tar.gz`
+      );
+    }
+  } catch {
+    applyVersion(FALLBACK_VERSION, `${RELEASES_BASE}/latest/download/Voxly.app.tar.gz`);
+  }
+}
+
+function wireCopyButtons() {
+  document.querySelectorAll("[data-copy-text]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const text = btn.getAttribute("data-copy-text") || "";
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        const label = btn.querySelector("[data-copy-label]");
+        const prev = label ? label.textContent : btn.textContent;
+        btn.classList.add("copied");
+        if (label) {
+          label.textContent = "Copied";
+        } else {
+          btn.textContent = "Copied";
+        }
+        setTimeout(() => {
+          btn.classList.remove("copied");
+          if (label) {
+            label.textContent = prev;
+          } else {
+            btn.textContent = prev;
+          }
+        }, 1600);
+      } catch {
+        // Fallback when clipboard permission is unavailable
+      }
+    });
+  });
+}
+
+function wireDictationAndVoiceStage() {
+  const textEl = document.getElementById("demo-output");
+  const appEl = document.getElementById("demo-app-name");
+  const modeEl = document.getElementById("demo-mode-label");
+  const hudPill = document.getElementById("demo-hud");
+  const hudState = document.getElementById("demo-hud-state");
+  const tabs = document.querySelectorAll("[data-demo-mode]");
+
+  const voiceStage = document.getElementById("voice-stage");
+  const voiceBtn = document.getElementById("voice-test-btn");
+  const voiceTitle = document.getElementById("voice-stage-title");
+  const voiceSub = document.getElementById("voice-stage-sub");
+  const spectrumEl = document.getElementById("voice-spectrum");
+
+  if (!textEl || !tabs.length) return;
+
+  const scenarios = {
+    english: {
+      app: "Claude · Prompt",
+      mode: "English (en)",
+      text: "Summarize the authentication diff, highlight any token expiry edge cases, and wait before editing.",
+    },
+    hinglish: {
+      app: "ChatGPT · Message",
+      mode: "Hinglish (EN + Roman Hindi)",
+      text: "Bhai, is signup bug ko check karo aur database schema clean rakhna — pehle plan banao phir code likho.",
+    },
+    developer: {
+      app: "OpenCode · Terminal",
+      mode: "Developer Prompt",
+      text: "Refactor normalizeSpeechAudio to strip DC offset, apply an 80 Hz high-pass filter, and run VoxlySelfTest.",
+    },
+  };
+
+  let timerId = null;
+  let autoBurstTimer = null;
+  let currentKey = "english";
+  let isSpeaking = false;
+  let speakStartedAt = 0;
+
+  const spectrumBars = spectrumEl ? Array.from(spectrumEl.querySelectorAll("span")) : [];
+  const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function renderSpectrumFrame(now) {
+    if (!spectrumBars.length) return;
+    const t = now * 0.0045;
+    const count = spectrumBars.length;
+    const mid = (count - 1) / 2;
+
+    if (isSpeaking && voiceSub && speakStartedAt > 0) {
+      const elapsed = ((performance.now() - speakStartedAt) / 1000).toFixed(1);
+      voiceSub.textContent = `REC ${elapsed}s · 80 Hz HPF · Release to paste`;
+    }
+
+    spectrumBars.forEach((bar, i) => {
+      const dist = Math.abs(i - mid) / mid;
+      const envelope = 1 - dist * 0.55;
+      if (isSpeaking) {
+        const wave =
+          0.5 +
+          0.32 * Math.sin(t * 2.4 + i * 0.65) +
+          0.18 * Math.cos(t * 3.7 - i * 0.9);
+        const px = Math.round(9 + wave * 25 * envelope);
+        bar.style.height = `${Math.max(7, Math.min(34, px))}px`;
+      } else {
+        const gentle = 0.5 + 0.5 * Math.sin(t * 0.65 + i * 0.45);
+        const px = Math.round(6 + gentle * 10 * envelope);
+        bar.style.height = `${px}px`;
+      }
+    });
+
+    if (!reducedMotion) {
+      requestAnimationFrame(renderSpectrumFrame);
+    }
+  }
+
+  if (spectrumBars.length && !reducedMotion) {
+    requestAnimationFrame(renderSpectrumFrame);
+  }
+
+  function setSpeakingState(active, subtitleText) {
+    isSpeaking = active;
+    if (active) {
+      speakStartedAt = performance.now();
+    }
+    if (voiceStage) {
+      voiceStage.classList.toggle("is-recording", active);
+    }
+    if (voiceTitle) {
+      voiceTitle.textContent = active
+        ? "Listening at cursor… speak naturally"
+        : "Hold or click to simulate voice capture";
+    }
+    if (voiceSub && subtitleText) {
+      voiceSub.textContent = subtitleText;
+    }
+  }
+
+  function playScenario(key, recordingDurationMs = 950) {
+    const scenario = scenarios[key] || scenarios.english;
+    currentKey = key;
+    if (timerId) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (autoBurstTimer) {
+      clearTimeout(autoBurstTimer);
+      autoBurstTimer = null;
+    }
+
+    tabs.forEach((tab) => {
+      tab.classList.toggle("active", tab.getAttribute("data-demo-mode") === key);
+    });
+
+    if (appEl) appEl.textContent = scenario.app;
+    if (modeEl) modeEl.textContent = scenario.mode;
+
+    textEl.textContent = "";
+    if (hudPill) hudPill.classList.remove("idle");
+    if (hudState) hudState.textContent = "Listening…";
+    setSpeakingState(true);
+
+    const words = scenario.text.split(" ");
+    let idx = 0;
+
+    timerId = setTimeout(() => {
+      setSpeakingState(false, "80 Hz HPF · Pasted cleanly without Return");
+      if (hudPill) hudPill.classList.add("idle");
+      if (hudState) hudState.textContent = "Pasted cleanly";
+
+      function stepWord() {
+        if (currentKey !== key) return;
+        idx += 1;
+        textEl.textContent = words.slice(0, idx).join(" ");
+        if (idx < words.length) {
+          timerId = setTimeout(stepWord, 38);
+        }
+      }
+      stepWord();
+    }, recordingDurationMs);
+  }
+
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const mode = tab.getAttribute("data-demo-mode");
+      if (mode) playScenario(mode, 900);
+    });
+  });
+
+  if (voiceBtn) {
+    let pressStart = 0;
+
+    const beginCapture = (e) => {
+      if (e.type === "pointerdown" && e.button !== 0) return;
+      pressStart = performance.now();
+      if (timerId) clearTimeout(timerId);
+      if (autoBurstTimer) clearTimeout(autoBurstTimer);
+      textEl.textContent = "";
+      if (hudPill) hudPill.classList.remove("idle");
+      if (hudState) hudState.textContent = "Listening…";
+      setSpeakingState(true);
+    };
+
+    const endCapture = () => {
+      if (!isSpeaking) return;
+      const heldMs = performance.now() - pressStart;
+      // Short click gives a 1.4s live wave simulation; press-and-hold transcribes immediately on release
+      if (heldMs < 240) {
+        playScenario(currentKey, 1400);
+      } else {
+        playScenario(currentKey, 140);
+      }
+    };
+
+    voiceBtn.addEventListener("pointerdown", beginCapture);
+    window.addEventListener("pointerup", endCapture);
+    voiceBtn.addEventListener("keydown", (e) => {
+      if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+        e.preventDefault();
+        beginCapture(e);
+      }
+    });
+    voiceBtn.addEventListener("keyup", (e) => {
+      if (e.key === " " || e.key === "Enter") {
+        e.preventDefault();
+        endCapture();
+      }
+    });
+  }
+
+  playScenario("english", 1050);
+}
+
+function wireScrollReveals() {
+  const nodes = document.querySelectorAll("[data-reveal]");
+  if (!nodes.length) return;
+
+  if (!("IntersectionObserver" in window)) {
+    nodes.forEach((n) => n.classList.add("is-visible"));
+    return;
+  }
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          observer.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.12, rootMargin: "0px 0px -24px 0px" }
+  );
+
+  nodes.forEach((n) => observer.observe(n));
+}
+
+function wireDocsScrollSpy() {
+  const links = document.querySelectorAll(".docs-sidebar a[href^='#']");
+  if (!links.length) return;
+
+  const sections = Array.from(links)
+    .map((a) => document.querySelector(a.getAttribute("href")))
+    .filter(Boolean);
+
+  if (!sections.length || !("IntersectionObserver" in window)) return;
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const visible = entries
+        .filter((e) => e.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visible.length > 0) {
+        const id = `#${visible[0].target.id}`;
+        links.forEach((a) => {
+          a.classList.toggle("active", a.getAttribute("href") === id);
+        });
+      }
+    },
+    { rootMargin: "-90px 0px -65% 0px", threshold: 0 }
+  );
+
+  sections.forEach((s) => observer.observe(s));
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  syncLatestVersion();
+  wireCopyButtons();
+  wireDictationAndVoiceStage();
+  wireScrollReveals();
+  wireDocsScrollSpy();
+});
