@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let mainWindowViewModel = MainWindowViewModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Analytics.setup()
+
         NSApp.setActivationPolicy(.accessory)
 
         hudController = FloatingHUDController(coordinator: coordinator)
