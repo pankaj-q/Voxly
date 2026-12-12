@@ -159,7 +159,12 @@ final class AppSettings {
             try? fm.moveItem(at: legacyDir, to: voxlyDir)
         }
         self.appSupportDir = voxlyDir
-        try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(
+            at: appSupportDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupportDir.path)
 
         // Carry over legacy com.pankaj.WhisperFlow defaults once if Voxly has no saved settings yet
         if defaults.string(forKey: Keys.hotkeyPreset) == nil,
@@ -291,9 +296,7 @@ final class AppSettings {
             openAIAPIKey: openAIAPIKey,
             cloudLLMAPIKey: cloudLLMAPIKey
         )
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        try? data.write(to: secretsURL, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: secretsURL.path)
+        persistJSON(payload, to: secretsURL, restrictive: true)
     }
 
     private func loadDictionary() {
@@ -309,8 +312,7 @@ final class AppSettings {
     }
 
     private func persistDictionary() {
-        guard let data = try? JSONEncoder().encode(dictionaryEntries) else { return }
-        try? data.write(to: dictionaryURL, options: .atomic)
+        persistJSON(dictionaryEntries, to: dictionaryURL, restrictive: false)
     }
 
     private func loadHistory() {
@@ -322,7 +324,27 @@ final class AppSettings {
     }
 
     private func persistHistory() {
-        guard let data = try? JSONEncoder().encode(history) else { return }
-        try? data.write(to: historyURL, options: .atomic)
+        persistJSON(history, to: historyURL, restrictive: false)
+    }
+
+    private func persistJSON<T: Encodable>(_ payload: T, to destinationURL: URL, restrictive: Bool) {
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        if !restrictive {
+            try? data.write(to: destinationURL, options: .atomic)
+            return
+        }
+
+        // Write restricted files (API keys) into a 0600 temp file before replacing destination atomically
+        let fm = FileManager.default
+        let tempURL = destinationURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(destinationURL.lastPathComponent).tmp-\(UUID().uuidString)")
+        guard fm.createFile(atPath: tempURL.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            return
+        }
+        do {
+            _ = try fm.replaceItemAt(destinationURL, withItemAt: tempURL)
+        } catch {
+            try? fm.removeItem(at: tempURL)
+        }
     }
 }

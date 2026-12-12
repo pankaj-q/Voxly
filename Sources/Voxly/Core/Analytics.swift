@@ -16,10 +16,20 @@ public enum Analytics {
             // Environment values are an optional override for development.
             let env = ProcessInfo.processInfo.environment
             let token = nonEmpty(env["POSTHOG_PROJECT_TOKEN"]) ?? defaultProjectToken
-            let host = nonEmpty(env["POSTHOG_HOST"]) ?? defaultHost
+            let rawHost = nonEmpty(env["POSTHOG_HOST"]) ?? defaultHost
+            let host = (URL(string: rawHost)?.scheme?.lowercased() == "https") ? rawHost : defaultHost
 
             let config = PostHogConfig(projectToken: token, host: host)
             config.optOut = !enabled
+            // Keep telemetry strictly anonymous and swizzle-free on macOS
+            config.personProfiles = .never
+            config.captureScreenViews = false
+            config.captureApplicationLifecycleEvents = false
+            config.preloadFeatureFlags = false
+            config.sendFeatureFlagEvent = false
+            config.enableSwizzling = false
+            config.capturePushNotificationSubscriptions = false
+            config.capturePushNotificationOpened = false
             // Autocapture uncaught exceptions and crashes so they reach PostHog Error Tracking.
             config.errorTrackingConfig.autoCapture = true
             // PostHog Logs: only lines emitted through PostHogSDK.shared.logger are exported;

@@ -528,6 +528,18 @@ final class TextProcessor {
         return nil
     }
 
+    static func isAllowedEndpointURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        if scheme == "https" {
+            return true
+        }
+        // Only permit plaintext HTTP for local loopback endpoints (e.g. Ollama / LM Studio)
+        return scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+    }
+
     // MARK: - Cloud LLM Cleanup
 
     private func polishWithCloudLLM(
@@ -537,7 +549,9 @@ final class TextProcessor {
         settings: AppSettings
     ) async -> String? {
         let key = settings.cloudLLMAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, let url = URL(string: settings.cloudLLMBaseURL) else {
+        guard !key.isEmpty,
+              let url = URL(string: settings.cloudLLMBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              Self.isAllowedEndpointURL(url) else {
             return nil
         }
 
@@ -589,7 +603,9 @@ final class TextProcessor {
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  data.count <= 1_000_000 else {
                 return nil
             }
             let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)

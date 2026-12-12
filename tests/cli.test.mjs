@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { verifyTarballSafetyAndDigest } from "../scripts/install_lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -83,4 +84,14 @@ test("voxly install, status, start (dry launch), and uninstall work in sandbox d
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("verifyTarballSafetyAndDigest rejects tampered checksums", () => {
+  if (!fs.existsSync(TARBALL_PATH)) {
+    return;
+  }
+  assert.throws(
+    () => verifyTarballSafetyAndDigest(TARBALL_PATH, "0".repeat(64)),
+    /checksum mismatch/
+  );
 });

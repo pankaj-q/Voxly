@@ -105,13 +105,15 @@ final class SoundEffectManager {
     }
 
     private func loadCustomFileSound(at path: String) -> NSSound? {
-        let cacheKey = "file:\(path)"
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL
+        let cleanPath = standardized.path
+        let cacheKey = "file:\(cleanPath)"
         if let cached = cachedSounds[cacheKey] {
             return cached
         }
-        let url = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: path),
-              let sound = NSSound(contentsOf: url, byReference: true) else {
+        guard let resourceValues = try? standardized.resourceValues(forKeys: [.isRegularFileKey]),
+              resourceValues.isRegularFile == true,
+              let sound = NSSound(contentsOf: standardized, byReference: true) else {
             return nil
         }
         cachedSounds[cacheKey] = sound

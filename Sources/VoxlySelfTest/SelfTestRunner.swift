@@ -271,7 +271,25 @@ enum SelfTestRunner {
         settings.telemetryEnabled = true
         check(settings.telemetryEnabled == true, "Telemetry opt-in failed")
 
-        print("All 20 VoxlySelfTest checks passed!")
+        // 20. Cloud LLM URL validation blocks plaintext remote HTTP and non-HTTP schemes
+        check(
+            TextProcessor.isAllowedEndpointURL(URL(string: "https://api.groq.com/openai/v1/chat/completions")!) == true,
+            "HTTPS endpoint must be allowed"
+        )
+        check(
+            TextProcessor.isAllowedEndpointURL(URL(string: "http://localhost:11434/v1/chat/completions")!) == true,
+            "Localhost loopback HTTP endpoint must be allowed"
+        )
+        check(
+            TextProcessor.isAllowedEndpointURL(URL(string: "http://example.com/v1/chat/completions")!) == false,
+            "Plaintext remote HTTP endpoint must be rejected"
+        )
+        check(
+            TextProcessor.isAllowedEndpointURL(URL(string: "file:///etc/passwd")!) == false,
+            "file:// URL scheme must be rejected"
+        )
+
+        print("All 21 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

@@ -9,7 +9,7 @@ final class FloatingHUDController {
 
     init(coordinator: FlowCoordinator) {
         self.coordinator = coordinator
-        coordinator.onPhaseChanged = { [weak self] phase in
+        coordinator.addPhaseObserver { [weak self] phase in
             self?.updateVisibility(for: phase)
         }
     }
@@ -50,7 +50,6 @@ final class FloatingHUDController {
             panel?.orderOut(nil)
         default:
             let hudPanel = ensurePanel()
-            hostingView?.rootView = FloatingHUDView(coordinator: coordinator)
             layoutAndPosition(hudPanel)
             hudPanel.orderFrontRegardless()
         }

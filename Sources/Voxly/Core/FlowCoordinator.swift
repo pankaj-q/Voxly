@@ -20,13 +20,21 @@ final class FlowCoordinator {
     let hotkeyManager = HotkeyManager()
 
     var phase: DictationPhase = .idle {
-        didSet { onPhaseChanged?(phase) }
+        didSet {
+            for observer in phaseObservers {
+                observer(phase)
+            }
+        }
     }
     var availableMicrophones: [AudioInputDevice] = []
     var lastError: String?
     var launchAtLoginEnabled: Bool = false
 
-    var onPhaseChanged: ((DictationPhase) -> Void)?
+    private var phaseObservers: [(DictationPhase) -> Void] = []
+
+    func addPhaseObserver(_ observer: @escaping (DictationPhase) -> Void) {
+        phaseObservers.append(observer)
+    }
 
     private let logger = Logger(subsystem: "com.pankaj.Voxly", category: "Coordinator")
     private var activeTask: Task<Void, Never>?

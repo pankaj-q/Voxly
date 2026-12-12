@@ -613,7 +613,13 @@ final class TranscriptionService {
         let wavData = try Self.makeWAVData(from: samples)
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("wf-\(UUID().uuidString).wav")
-        try wavData.write(to: tempURL)
+        guard FileManager.default.createFile(
+            atPath: tempURL.path,
+            contents: wavData,
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let request = SFSpeechURLRecognitionRequest(url: tempURL)
@@ -655,9 +661,11 @@ final class TranscriptionService {
 
         var body = Data()
         func appendField(_ name: String, _ value: String) {
+            let safeName = name.replacingOccurrences(of: "[\r\n\"]", with: "", options: .regularExpression)
+            let safeValue = value.replacingOccurrences(of: "[\r\n]", with: " ", options: .regularExpression)
             body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
-            body.append("\(value)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"\(safeName)\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(safeValue)\r\n".data(using: .utf8)!)
         }
 
         appendField("model", model)
@@ -678,12 +686,17 @@ final class TranscriptionService {
             throw URLError(.badServerResponse)
         }
         guard (200..<300).contains(http.statusCode) else {
-            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            let rawMsg = String(data: data.prefix(2048), encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            let compact = rawMsg.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            let bounded = String(compact.prefix(180))
             throw NSError(
                 domain: "Voxly.CloudAPI",
                 code: http.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "API error (\(http.statusCode)): \(msg)"]
+                userInfo: [NSLocalizedDescriptionKey: "API error (\(http.statusCode)): \(bounded)"]
             )
+        }
+        guard data.count <= 2_000_000 else {
+            throw URLError(.dataLengthExceedsMaximum)
         }
 
         struct WhisperResponse: Decodable {

@@ -30,9 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.showMainWindow()
         }
 
-        let previousPhaseHook = coordinator.onPhaseChanged
-        coordinator.onPhaseChanged = { [weak self] phase in
-            previousPhaseHook?(phase)
+        coordinator.addPhaseObserver { [weak self] phase in
             self?.menuBarController?.updateIcon(for: phase)
         }
 

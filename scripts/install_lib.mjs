@@ -151,6 +151,41 @@ export function compareSemver(a, b) {
   return 0;
 }
 
+export function verifyTarballSafetyAndDigest(tarballPath, expectedSha256) {
+  if (expectedSha256) {
+    const fileBuf = fs.readFileSync(tarballPath);
+    const actualSha256 = crypto
+      .createHash("sha256")
+      .update(fileBuf)
+      .digest("hex");
+    if (actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+      throw new Error(
+        `Archive SHA-256 checksum mismatch (expected ${expectedSha256}, got ${actualSha256}).`
+      );
+    }
+  }
+
+  const listing = execFileSync("/usr/bin/tar", ["-tzf", tarballPath], {
+    encoding: "utf8",
+  });
+  const entries = listing
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (entries.length === 0) {
+    throw new Error("Archive is empty.");
+  }
+  for (const entry of entries) {
+    if (
+      entry.startsWith("/") ||
+      entry.split("/").includes("..") ||
+      !(entry === "Voxly.app" || entry === "Voxly.app/" || entry.startsWith("Voxly.app/"))
+    ) {
+      throw new Error(`Unsafe archive entry rejected: ${entry}`);
+    }
+  }
+}
+
 export function installAppBundle({ targetDir, force = false } = {}) {
   if (process.platform !== "darwin") {
     throw new Error(
@@ -167,14 +202,18 @@ export function installAppBundle({ targetDir, force = false } = {}) {
   }
 
   let expectedVersion = pkg.version;
+  let expectedSha256 = null;
   if (fs.existsSync(manifestPath)) {
     try {
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
       if (manifest.version) expectedVersion = manifest.version;
+      if (manifest.tarballSha256) expectedSha256 = manifest.tarballSha256;
     } catch {
       // Fallback to package.json version
     }
   }
+
+  verifyTarballSafetyAndDigest(tarballPath, expectedSha256);
 
   const targetApp = resolveInstallTarget(targetDir);
   const existingInfo = readInstalledAppInfo(targetApp);
@@ -252,13 +291,33 @@ function getAnonymousCliId() {
   }
 }
 
+function isAppTelemetryOptedOut() {
+  if (process.platform !== "darwin") return false;
+  const res = spawnSync(
+    "/usr/bin/defaults",
+    ["read", "com.pankaj.Voxly", "wf.telemetryEnabled"],
+    { encoding: "utf8" }
+  );
+  return res.status === 0 && res.stdout.trim() === "0";
+}
+
 export async function trackCliEvent(eventName, properties = {}) {
   if (
     process.env.VOXLY_NO_TELEMETRY === "1" ||
     process.env.VOXLY_INSTALL_DIR ||
     process.env.CI === "true" ||
-    !POSTHOG_PROJECT_TOKEN
+    !POSTHOG_PROJECT_TOKEN ||
+    isAppTelemetryOptedOut()
   ) {
+    return;
+  }
+
+  let captureUrl;
+  try {
+    const parsedHost = new URL(POSTHOG_HOST);
+    if (parsedHost.protocol !== "https:") return;
+    captureUrl = `${parsedHost.origin}/capture/`;
+  } catch {
     return;
   }
 
@@ -281,7 +340,7 @@ export async function trackCliEvent(eventName, properties = {}) {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
-    await fetch(`${POSTHOG_HOST.replace(/\/$/, "")}/capture/`, {
+    await fetch(captureUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
