@@ -220,7 +220,7 @@ export function installAppBundle({ targetDir, force = false } = {}) {
   if (
     !force &&
     existingInfo &&
-    existingInfo.shortVersion === expectedVersion &&
+    compareSemver(existingInfo.shortVersion, expectedVersion) >= 0 &&
     verifyBundleSignature(targetApp)
   ) {
     return {

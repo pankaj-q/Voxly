@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import PostHog
 
 @MainActor
 @Observable
@@ -36,7 +35,7 @@ final class AppSettings {
         didSet {
             saveValue(backend.rawValue, forKey: Keys.backend)
             if backend != oldValue {
-                PostHogSDK.shared.capture("transcription_backend_changed", properties: [
+                Analytics.capture("transcription_backend_changed", properties: [
                     "backend": backend.rawValue,
                     "previous_backend": oldValue.rawValue
                 ])
@@ -52,7 +51,7 @@ final class AppSettings {
         didSet {
             saveValue(cleanupMode.rawValue, forKey: Keys.cleanupMode)
             if cleanupMode != oldValue {
-                PostHogSDK.shared.capture("cleanup_mode_changed", properties: [
+                Analytics.capture("cleanup_mode_changed", properties: [
                     "cleanup_mode": cleanupMode.rawValue,
                     "previous_cleanup_mode": oldValue.rawValue
                 ])

@@ -1,69 +1,107 @@
 import Foundation
-import PostHog
 
-/// Single PostHog init point. Call `Analytics.setup()` once at launch; afterwards
-/// call sites use `PostHogSDK.shared` directly (e.g. `PostHogSDK.shared.capture("event_name")`).
+/// Lightweight, swizzle-free PostHog event client using native URLSession.
+/// Sends only anonymous aggregate metrics (random install UUID, versions, and feature counts).
 public enum Analytics {
-    // The project token is a public client-side key, safe to ship in the binary.
-    // Release builds have no scheme/shell environment, so a value must always ship.
     public static let defaultProjectToken = "phc_nvEgQztBJTKVXrpxqhTAYFHDvdmJgPSS3hHsoBP4PXBW"
     public static let defaultHost = "https://us.i.posthog.com"
 
+    private static let installIdDefaultsKey = "wf.analyticsInstallId"
+    private static let lock = NSLock()
     private static var isConfigured = false
+    private static var isEnabled = true
+    private static var projectToken = defaultProjectToken
+    private static var captureEndpoint = URL(string: "\(defaultHost)/capture/")!
+
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 8
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+
+    private static let distinctId: String = {
+        let defaults = UserDefaults.standard
+        if let existing = defaults.string(forKey: installIdDefaultsKey), !existing.isEmpty {
+            return existing
+        }
+        let generated = UUID().uuidString
+        defaults.set(generated, forKey: installIdDefaultsKey)
+        return generated
+    }()
 
     public static func setup(enabled: Bool = true) {
-        if !isConfigured {
-            // Environment values are an optional override for development.
-            let env = ProcessInfo.processInfo.environment
-            let token = nonEmpty(env["POSTHOG_PROJECT_TOKEN"]) ?? defaultProjectToken
-            let rawHost = nonEmpty(env["POSTHOG_HOST"]) ?? defaultHost
-            let host = (URL(string: rawHost)?.scheme?.lowercased() == "https") ? rawHost : defaultHost
+        lock.lock()
+        defer { lock.unlock() }
 
-            let config = PostHogConfig(projectToken: token, host: host)
-            config.optOut = !enabled
-            // Keep telemetry strictly anonymous and swizzle-free on macOS
-            config.personProfiles = .never
-            config.captureScreenViews = false
-            config.captureApplicationLifecycleEvents = false
-            config.preloadFeatureFlags = false
-            config.sendFeatureFlagEvent = false
-            config.enableSwizzling = false
-            config.capturePushNotificationSubscriptions = false
-            config.capturePushNotificationOpened = false
-            // Autocapture uncaught exceptions and crashes so they reach PostHog Error Tracking.
-            config.errorTrackingConfig.autoCapture = true
-            // PostHog Logs: only lines emitted through PostHogSDK.shared.logger are exported;
-            // the SDK does not capture os.Logger / print output.
-            config.logs.serviceName = "voxly"
-            #if DEBUG
-            config.logs.environment = "development"
-            #else
-            config.logs.environment = "production"
-            #endif
-            PostHogSDK.shared.setup(config)
-            isConfigured = true
+        let env = ProcessInfo.processInfo.environment
+        projectToken = nonEmpty(env["POSTHOG_PROJECT_TOKEN"]) ?? defaultProjectToken
+        let rawHost = nonEmpty(env["POSTHOG_HOST"]) ?? defaultHost
+        if let hostURL = URL(string: rawHost), hostURL.scheme?.lowercased() == "https",
+           let capture = URL(string: rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/capture/") {
+            captureEndpoint = capture
         } else {
-            setEnabled(enabled)
+            captureEndpoint = URL(string: "\(defaultHost)/capture/")!
         }
+
+        isEnabled = enabled
+        isConfigured = true
     }
 
     public static func setEnabled(_ enabled: Bool) {
-        guard isConfigured else { return }
-        if enabled {
-            PostHogSDK.shared.optIn()
-        } else {
-            PostHogSDK.shared.optOut()
-        }
+        lock.lock()
+        isEnabled = enabled
+        lock.unlock()
     }
 
     public static func captureAppLaunch(version: String, buildNumber: String) {
+        capture("app_launched", properties: [
+            "app_version": version,
+            "build_number": buildNumber
+        ])
+    }
+
+    public static func capture(_ event: String, properties: [String: Any] = [:]) {
+        lock.lock()
+        let active = isConfigured && isEnabled
+        let token = projectToken
+        let endpoint = captureEndpoint
+        lock.unlock()
+
+        guard active, !token.isEmpty else { return }
+
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let osString = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
-        PostHogSDK.shared.capture("app_launched", properties: [
-            "app_version": version,
-            "build_number": buildNumber,
-            "macos_version": osString
-        ])
+
+        var mergedProps: [String: Any] = [
+            "app_version": AppVersion.current,
+            "build_number": AppVersion.buildNumber,
+            "macos_version": osString,
+            "$process_person_profile": false
+        ]
+        for (key, value) in properties {
+            mergedProps[key] = value
+        }
+
+        let payload: [String: Any] = [
+            "api_key": token,
+            "event": event,
+            "distinct_id": distinctId,
+            "properties": mergedProps
+        ]
+
+        guard JSONSerialization.isValidJSONObject(payload),
+              let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            return
+        }
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+
+        session.dataTask(with: request) { _, _, _ in }.resume()
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

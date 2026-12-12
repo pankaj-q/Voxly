@@ -1,6 +1,6 @@
 {
   "name": "voxly",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Native macOS voice-to-text menu bar app inspired by Wispr Flow (WhisperKit + Apple Speech + Hinglish)",
   "license": "MIT",
   "type": "module",

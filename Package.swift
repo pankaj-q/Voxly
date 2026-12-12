@@ -10,15 +10,13 @@ let package = Package(
         .executable(name: "Voxly", targets: ["Voxly"])
     ],
     dependencies: [
-        .package(url: "https://github.com/argmaxinc/WhisperKit.git", from: "0.18.0"),
-        .package(url: "https://github.com/PostHog/posthog-ios.git", from: "4.0.0")
+        .package(url: "https://github.com/argmaxinc/WhisperKit.git", from: "0.18.0")
     ],
     targets: [
         .target(
             name: "VoxlyCore",
             dependencies: [
-                "WhisperKit",
-                .product(name: "PostHog", package: "posthog-ios")
+                "WhisperKit"
             ],
             path: "Sources/Voxly",
             resources: [

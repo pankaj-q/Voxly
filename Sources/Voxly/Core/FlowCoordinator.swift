@@ -3,7 +3,6 @@ import ApplicationServices
 import Foundation
 import Observation
 import os
-import PostHog
 import ServiceManagement
 
 @MainActor
@@ -77,7 +76,7 @@ final class FlowCoordinator {
             audioRecorder.prewarm(deviceUID: settings.selectedMicUID)
         }
         preloadCueSounds()
-        PostHogSDK.shared.logger?.info("voxly_started", attributes: [
+        Analytics.capture("voxly_started", properties: [
             "backend": settings.backend.rawValue,
             "hotkey_tap_active": hotkeyManager.isTapActive,
             "microphone_permission": permissions.status.microphone,
@@ -98,8 +97,6 @@ final class FlowCoordinator {
     }
 
     func shutdown() {
-        PostHogSDK.shared.logger?.info("voxly_shutting_down")
-        PostHogSDK.shared.flush()
         liveStreamTask?.cancel()
         permissions.stopLivePolling()
         hotkeyManager.stop()
@@ -121,7 +118,7 @@ final class FlowCoordinator {
             } else {
                 try SMAppService.mainApp.unregister()
             }
-            PostHogSDK.shared.capture("launch_at_login_changed", properties: ["enabled": enabled])
+            Analytics.capture("launch_at_login_changed", properties: ["enabled": enabled])
         } catch {
             lastError = error.localizedDescription
         }
@@ -155,7 +152,7 @@ final class FlowCoordinator {
 
     func cancelActiveRecording() {
         if phase.isActive {
-            PostHogSDK.shared.capture("dictation_cancelled", properties: ["backend": settings.backend.rawValue])
+            Analytics.capture("dictation_cancelled", properties: ["backend": settings.backend.rawValue])
         }
         hotkeyManager.forceResetToIdle()
         liveStreamTask?.cancel()
@@ -192,7 +189,7 @@ final class FlowCoordinator {
         case .finishRecording:
             finishRecording()
         case .cancelRecording:
-            PostHogSDK.shared.capture("dictation_cancelled", properties: ["backend": settings.backend.rawValue])
+            Analytics.capture("dictation_cancelled", properties: ["backend": settings.backend.rawValue])
             liveStreamTask?.cancel()
             liveStreamTask = nil
             activeTask?.cancel()
@@ -246,7 +243,7 @@ final class FlowCoordinator {
             }
             try audioRecorder.startRecording(deviceUID: settings.selectedMicUID)
             textInserter.beginLiveSession(captureClipboard: settings.restoreClipboard)
-            PostHogSDK.shared.capture("dictation_started", properties: [
+            Analytics.capture("dictation_started", properties: [
                 "hands_free": handsFree,
                 "backend": settings.backend.rawValue
             ])
@@ -367,16 +364,11 @@ final class FlowCoordinator {
                     backendName: backendSnapshot.displayName
                 )
                 self.settings.addHistoryRecord(record)
-                PostHogSDK.shared.capture("dictation_completed", properties: [
+                Analytics.capture("dictation_completed", properties: [
                     "backend": backendSnapshot.rawValue,
                     "cleanup_mode": cleanupSnapshot.rawValue,
                     "language": self.settings.languageCode,
                     "duration_seconds": duration,
-                    "word_count": words,
-                    "pasted": outcome.pasted
-                ])
-                PostHogSDK.shared.logger?.info("dictation_completed", attributes: [
-                    "backend": backendSnapshot.rawValue,
                     "word_count": words,
                     "pasted": outcome.pasted
                 ])
@@ -400,10 +392,7 @@ final class FlowCoordinator {
                 self.textInserter.finishLiveSession(restoreClipboard: self.settings.restoreClipboard)
                 self.lastError = error.localizedDescription
                 self.logger.error("Transcription failed: \(error.localizedDescription, privacy: .public)")
-                PostHogSDK.shared.logger?.error("dictation_failed", attributes: [
-                    "backend": backendSnapshot.rawValue
-                ])
-                PostHogSDK.shared.capture("dictation_failed", properties: [
+                Analytics.capture("dictation_failed", properties: [
                     "backend": backendSnapshot.rawValue,
                     "cleanup_mode": cleanupSnapshot.rawValue
                 ])
