@@ -1,8 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const POSTHOG_PROJECT_TOKEN =
+  process.env.POSTHOG_PROJECT_TOKEN ||
+  "phc_nvEgQztBJTKVXrpxqhTAYFHDvdmJgPSS3hHsoBP4PXBW";
+const POSTHOG_HOST = process.env.POSTHOG_HOST || "https://us.i.posthog.com";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -227,4 +233,62 @@ export function uninstallAppBundle(explicitDir) {
   stopRunningVoxly();
   fs.rmSync(existing, { recursive: true, force: true });
   return existing;
+}
+
+function getAnonymousCliId() {
+  const supportDir = path.join(os.homedir(), "Library", "Application Support", "Voxly");
+  const idFile = path.join(supportDir, "cli-install-id");
+  try {
+    if (fs.existsSync(idFile)) {
+      const existing = fs.readFileSync(idFile, "utf8").trim();
+      if (existing) return existing;
+    }
+    fs.mkdirSync(supportDir, { recursive: true });
+    const created = crypto.randomUUID();
+    fs.writeFileSync(idFile, created + "\n", { mode: 0o600 });
+    return created;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+export async function trackCliEvent(eventName, properties = {}) {
+  if (
+    process.env.VOXLY_NO_TELEMETRY === "1" ||
+    process.env.VOXLY_INSTALL_DIR ||
+    process.env.CI === "true" ||
+    !POSTHOG_PROJECT_TOKEN
+  ) {
+    return;
+  }
+
+  const pkg = readPackageMetadata();
+  const distinctId = getAnonymousCliId();
+  const payload = {
+    api_key: POSTHOG_PROJECT_TOKEN,
+    event: eventName,
+    distinct_id: distinctId,
+    properties: {
+      package_name: pkg.name,
+      package_version: pkg.version,
+      platform: process.platform,
+      arch: process.arch,
+      node_version: process.version,
+      ...properties,
+    },
+  };
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    await fetch(`${POSTHOG_HOST.replace(/\/$/, "")}/capture/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+  } catch {
+    // Telemetry is best-effort and must never fail or delay CLI commands
+  }
 }

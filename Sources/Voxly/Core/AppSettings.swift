@@ -29,6 +29,7 @@ final class AppSettings {
         static let launchOnboardingShown = "wf.launchOnboardingShown"
         static let cloudLLMBaseURL = "wf.cloudLLMBaseURL"
         static let cloudLLMModel = "wf.cloudLLMModel"
+        static let telemetryEnabled = "wf.telemetryEnabled"
     }
 
     var backend: TranscriptionBackend {
@@ -131,6 +132,13 @@ final class AppSettings {
         didSet { saveValue(cloudLLMModel, forKey: Keys.cloudLLMModel) }
     }
 
+    var telemetryEnabled: Bool {
+        didSet {
+            saveValue(telemetryEnabled, forKey: Keys.telemetryEnabled)
+            Analytics.setEnabled(telemetryEnabled)
+        }
+    }
+
     // Secrets stored in ~/Library/Application Support/Voxly/secrets.json (0600)
     var groqAPIKey: String = "" { didSet { persistSecrets() } }
     var openAIAPIKey: String = "" { didSet { persistSecrets() } }
@@ -203,6 +211,7 @@ final class AppSettings {
         self.hasCompletedOnboarding = defaults.bool(forKey: Keys.launchOnboardingShown)
         self.cloudLLMBaseURL = defaults.string(forKey: Keys.cloudLLMBaseURL) ?? "https://api.groq.com/openai/v1/chat/completions"
         self.cloudLLMModel = defaults.string(forKey: Keys.cloudLLMModel) ?? "llama-3.3-70b-versatile"
+        self.telemetryEnabled = defaults.object(forKey: Keys.telemetryEnabled) as? Bool ?? true
 
         loadSecrets()
         loadDictionary()

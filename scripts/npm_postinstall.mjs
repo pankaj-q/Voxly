@@ -4,6 +4,7 @@ import {
   getPrebuiltPaths,
   installAppBundle,
   readPackageMetadata,
+  trackCliEvent,
 } from "./install_lib.mjs";
 
 const pkg = readPackageMetadata();
@@ -40,6 +41,10 @@ try {
     console.log(`✓ ${verb} Voxly v${result.version} → ${result.installedPath}`);
     console.log(`  Run 'voxly' to launch the menu bar app.`);
   }
+  await trackCliEvent("cli_installed", {
+    updated: Boolean(result.updated),
+    already_up_to_date: Boolean(result.alreadyUpToDate),
+  });
 } catch (error) {
   console.warn(
     `[voxly] Post-install warning (${pkg.name}@${pkg.version}): ${error.message}`

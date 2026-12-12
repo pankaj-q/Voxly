@@ -20,7 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let mainWindowViewModel = MainWindowViewModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Analytics.setup()
+        Analytics.setup(enabled: coordinator.settings.telemetryEnabled)
+        Analytics.captureAppLaunch(version: AppVersion.current, buildNumber: AppVersion.buildNumber)
 
         NSApp.setActivationPolicy(.accessory)
 

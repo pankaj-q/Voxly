@@ -362,10 +362,10 @@ final class FlowCoordinator {
                 PostHogSDK.shared.capture("dictation_completed", properties: [
                     "backend": backendSnapshot.rawValue,
                     "cleanup_mode": cleanupSnapshot.rawValue,
+                    "language": self.settings.languageCode,
                     "duration_seconds": duration,
                     "word_count": words,
-                    "pasted": outcome.pasted,
-                    "live_stream": !committedPrefix.isEmpty
+                    "pasted": outcome.pasted
                 ])
                 PostHogSDK.shared.logger?.info("dictation_completed", attributes: [
                     "backend": backendSnapshot.rawValue,

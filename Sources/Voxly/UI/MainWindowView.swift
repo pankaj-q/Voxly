@@ -1193,6 +1193,14 @@ struct MainWindowView: View {
                     }
                 ))
 
+                Toggle("Share anonymous usage & crash stats (never audio or text)", isOn: Binding(
+                    get: { settings.telemetryEnabled },
+                    set: {
+                        SoundEffectManager.shared.play(.toggleChanged)
+                        settings.telemetryEnabled = $0
+                    }
+                ))
+
                 HStack(spacing: 8) {
                     Circle()
                         .fill(coordinator.hotkeyManager.isTapActive ? Color.green : Color.orange)

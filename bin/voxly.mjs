@@ -9,6 +9,7 @@ import {
   readInstalledAppInfo,
   readPackageMetadata,
   stopRunningVoxly,
+  trackCliEvent,
   uninstallAppBundle,
   verifyBundleSignature,
 } from "../scripts/install_lib.mjs";
@@ -87,6 +88,7 @@ switch (command) {
     }
     console.log(`✓ Voxly v${res.version} launched from ${res.installedPath}`);
     console.log("  Look for the waveform icon in your macOS menu bar.");
+    await trackCliEvent("cli_started", { updated: Boolean(res.updated) });
     break;
   }
 
@@ -95,6 +97,10 @@ switch (command) {
     console.log(
       `✓ Voxly v${res.version} ready at ${res.installedPath}${res.alreadyUpToDate ? " (already up to date)" : ""}`
     );
+    await trackCliEvent("cli_installed", {
+      updated: Boolean(res.updated),
+      already_up_to_date: Boolean(res.alreadyUpToDate),
+    });
     break;
   }
 
@@ -163,6 +169,7 @@ switch (command) {
   case "uninstall": {
     const removed = uninstallAppBundle(targetDir);
     if (removed) {
+      await trackCliEvent("cli_uninstalled");
       console.log(`✓ Removed ${removed}`);
       console.log(
         `  Note: Downloaded Whisper models remain in ${path.join(os.homedir(), "Library/Application Support/Voxly")} until deleted manually.`

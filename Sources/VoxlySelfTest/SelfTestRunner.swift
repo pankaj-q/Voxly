@@ -262,7 +262,16 @@ enum SelfTestRunner {
         check(AppVersion.isNewerVersion("1.0.0", than: "1.0.0") == false, "Equal version must not be newer")
         check(AppVersion.isNewerVersion("1.0.0", than: "1.2.0") == false, "Older version must not be newer")
 
-        print("All 19 VoxlySelfTest checks passed!")
+        // 19. Analytics setup & telemetry privacy toggle work safely in headless test runs
+        Analytics.setup(enabled: false)
+        let prevTelemetry = settings.telemetryEnabled
+        defer { settings.telemetryEnabled = prevTelemetry }
+        settings.telemetryEnabled = false
+        check(settings.telemetryEnabled == false, "Telemetry opt-out failed")
+        settings.telemetryEnabled = true
+        check(settings.telemetryEnabled == true, "Telemetry opt-in failed")
+
+        print("All 20 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")
