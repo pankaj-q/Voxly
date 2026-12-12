@@ -1,0 +1,24 @@
+# Exclude Swift build cache, app sources, binaries, and npm packaging files from Vercel uploads
+.build/
+.git/
+.github/
+.vercel/
+.DS_Store
+.env
+.env.*
+.npmignore
+Sources/
+bin/
+dist/
+prebuilt/
+scripts/
+tests/
+node_modules/
+package.json
+Package.swift
+Package.resolved
+package-lock.json
+*.tgz
+*.log
+*.md
+LICENSE
