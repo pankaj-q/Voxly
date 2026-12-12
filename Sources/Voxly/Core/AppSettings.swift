@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PostHog
 
 @MainActor
 @Observable
@@ -31,7 +32,15 @@ final class AppSettings {
     }
 
     var backend: TranscriptionBackend {
-        didSet { saveValue(backend.rawValue, forKey: Keys.backend) }
+        didSet {
+            saveValue(backend.rawValue, forKey: Keys.backend)
+            if backend != oldValue {
+                PostHogSDK.shared.capture("transcription_backend_changed", properties: [
+                    "backend": backend.rawValue,
+                    "previous_backend": oldValue.rawValue
+                ])
+            }
+        }
     }
 
     var whisperModel: WhisperModelVariant {
@@ -39,7 +48,15 @@ final class AppSettings {
     }
 
     var cleanupMode: CleanupMode {
-        didSet { saveValue(cleanupMode.rawValue, forKey: Keys.cleanupMode) }
+        didSet {
+            saveValue(cleanupMode.rawValue, forKey: Keys.cleanupMode)
+            if cleanupMode != oldValue {
+                PostHogSDK.shared.capture("cleanup_mode_changed", properties: [
+                    "cleanup_mode": cleanupMode.rawValue,
+                    "previous_cleanup_mode": oldValue.rawValue
+                ])
+            }
+        }
     }
 
     var hotkeyPreset: HotkeyPreset {

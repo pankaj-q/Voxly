@@ -1,4 +1,5 @@
 import AppKit
+import PostHog
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -555,6 +556,9 @@ struct MainWindowView: View {
                                 } else {
                                     Button("Download") {
                                         SoundEffectManager.shared.play(.addOrSuccess)
+                                        PostHogSDK.shared.capture("whisper_model_download_requested", properties: [
+                                            "model": variant.rawValue
+                                        ])
                                         settings.whisperModel = variant
                                         coordinator.transcriptionService.prepareWhisperModel(
                                             variant,
@@ -807,6 +811,9 @@ struct MainWindowView: View {
                             return
                         }
                         SoundEffectManager.shared.play(.addOrSuccess)
+                        PostHogSDK.shared.capture("dictionary_entry_added", properties: [
+                            "is_snippet": viewModel.newIsSnippet
+                        ])
                         settings.dictionaryEntries.insert(
                             DictionaryEntry(spoken: s, replacement: r, isSnippet: viewModel.newIsSnippet),
                             at: 0
