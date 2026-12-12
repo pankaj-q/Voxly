@@ -1,0 +1,15 @@
+.build/
+.git/
+.github/
+Sources/
+dist/
+tests/
+Package.swift
+Package.resolved
+scripts/build_app.sh
+scripts/release.sh
+scripts/generate_icon.swift
+scripts/package_npm.sh
+scripts/bump_version.sh
+scripts/deploy_npm.sh
+*.tgz

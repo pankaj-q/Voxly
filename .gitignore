@@ -69,3 +69,8 @@ playground.xcworkspace
 
 # Crash reports
 *.crash
+
+# npm packaging artifacts
+node_modules/
+prebuilt/
+*.tgz

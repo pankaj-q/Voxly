@@ -6,22 +6,46 @@ APP_NAME="Voxly"
 BUNDLE_ID="com.pankaj.Voxly"
 BUILD_CONFIG="release"
 INSTALL_TO_APPS=false
+APP_VERSION=""
+SIGN_IDENTITY="${VOXLY_SIGN_IDENTITY:--}"
+NOTARIZE_PROFILE="${VOXLY_NOTARIZE_PROFILE:-}"
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --debug)
       BUILD_CONFIG="debug"
+      shift
       ;;
     --install)
       INSTALL_TO_APPS=true
+      shift
+      ;;
+    --version)
+      APP_VERSION="${2:-}"
+      shift 2
       ;;
     *)
-      echo "Unknown option: $arg"
-      echo "Usage: $0 [--debug] [--install]"
+      echo "Unknown option: $1"
+      echo "Usage: $0 [--debug] [--install] [--version <semver>]"
       exit 1
       ;;
   esac
 done
+
+PKG_JSON="${ROOT_DIR}/package.json"
+NPM_PKG_NAME="voxly"
+if [[ -f "$PKG_JSON" ]]; then
+  if [[ -z "$APP_VERSION" ]]; then
+    APP_VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).version || '1.0.0')" "$PKG_JSON")"
+  fi
+  NPM_PKG_NAME="$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).name || 'voxly')" "$PKG_JSON")"
+fi
+APP_VERSION="${APP_VERSION:-1.0.0}"
+
+BUNDLE_BUILD_NUMBER="$(node -e '
+const parts = (process.argv[1] || "1.0.0").replace(/^v/, "").split("-")[0].split(".").map(n => parseInt(n, 10) || 0);
+console.log((parts[0] || 0) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0));
+' "$APP_VERSION")"
 
 echo "▸ Building ${APP_NAME} (${BUILD_CONFIG})..."
 cd "$ROOT_DIR"
@@ -88,9 +112,11 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUNDLE_BUILD_NUMBER}</string>
+    <key>NpmPackageName</key>
+    <string>${NPM_PKG_NAME}</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>LSUIElement</key>
@@ -105,17 +131,39 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 </plist>
 EOF
 
-# Sign locally so macOS TCC permissions remain consistent for this bundle
-codesign --force --deep --sign - "$APP_BUNDLE"
+sign_bundle() {
+  local target="$1"
+  if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    codesign --force --deep --sign - "$target"
+  else
+    codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$target"
+  fi
+}
 
-echo "✓ Built ${APP_BUNDLE}"
+# Sign bundle (Developer ID when VOXLY_SIGN_IDENTITY is set, otherwise ad-hoc)
+sign_bundle "$APP_BUNDLE"
+
+if [[ -n "$NOTARIZE_PROFILE" && "$SIGN_IDENTITY" != "-" ]]; then
+  echo "▸ Submitting ${APP_NAME}.app for Apple notarization..."
+  NOTARIZE_ZIP="${DIST_DIR}/${APP_NAME}-notarize.zip"
+  rm -f "$NOTARIZE_ZIP"
+  ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARIZE_ZIP"
+  xcrun notarytool submit "$NOTARIZE_ZIP" --keychain-profile "$NOTARIZE_PROFILE" --wait
+  xcrun stapler staple "$APP_BUNDLE"
+  rm -f "$NOTARIZE_ZIP"
+  echo "✓ Notarized & stapled ${APP_BUNDLE}"
+fi
+
+echo "✓ Built ${APP_BUNDLE} (v${APP_VERSION}, build ${BUNDLE_BUILD_NUMBER})"
 
 if [[ "$INSTALL_TO_APPS" == true ]]; then
   TARGET_APP="/Applications/${APP_NAME}.app"
   echo "▸ Installing to ${TARGET_APP}..."
   rm -rf "$TARGET_APP"
   cp -R "$APP_BUNDLE" "$TARGET_APP"
-  codesign --force --deep --sign - "$TARGET_APP"
+  if [[ -z "$NOTARIZE_PROFILE" || "$SIGN_IDENTITY" == "-" ]]; then
+    sign_bundle "$TARGET_APP"
+  fi
   # Remove dist copy when installing to /Applications so macOS TCC only tracks one canonical bundle
   rm -rf "$APP_BUNDLE"
   echo "✓ Installed ${TARGET_APP}"

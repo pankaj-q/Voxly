@@ -52,7 +52,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             statusTitle = message
         }
 
-        let statusMenuItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
+        let statusMenuItem = NSMenuItem(title: "\(statusTitle) • v\(AppVersion.current)", action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
 
@@ -62,15 +62,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(toggleDictation), keyEquivalent: "")
         toggleItem.target = self
         menu.addItem(toggleItem)
-
-        let liveItem = NSMenuItem(
-            title: "Live Type While Speaking",
-            action: #selector(toggleLiveStreaming),
-            keyEquivalent: ""
-        )
-        liveItem.target = self
-        liveItem.state = coordinator.settings.liveStreamInsertion ? .on : .off
-        menu.addItem(liveItem)
 
         // Backend submenu
         let backendMenu = NSMenu()
@@ -130,11 +121,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func toggleDictation() {
         SoundEffectManager.shared.play(.buttonTap)
         coordinator.toggleManualRecording()
-    }
-
-    @objc private func toggleLiveStreaming() {
-        SoundEffectManager.shared.play(.toggleChanged)
-        coordinator.settings.liveStreamInsertion.toggle()
     }
 
     @objc private func selectBackend(_ sender: NSMenuItem) {

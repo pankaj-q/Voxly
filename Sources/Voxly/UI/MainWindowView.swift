@@ -32,6 +32,9 @@ final class MainWindowViewModel {
     var newIsSnippet = false
     var copiedRecordID: UUID?
     var showCustomUISounds = false
+    var isCheckingUpdates = false
+    var updateCheckStatus: AppVersion.UpdateCheckResult?
+    var copiedUpdateCommand = false
 }
 
 struct MainWindowView: View {
@@ -61,7 +64,7 @@ struct MainWindowView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Voxly")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("Personal Voice Flow")
+                        Text("Voice Flow • v\(AppVersion.current)")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -103,6 +106,64 @@ struct MainWindowView: View {
                     Text("Hotkey: \(settings.hotkeyPreset.shortBadge)")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+
+                    Divider()
+                        .padding(.vertical, 2)
+
+                    HStack(spacing: 6) {
+                        Button {
+                            SoundEffectManager.shared.play(.refreshAction)
+                            viewModel.isCheckingUpdates = true
+                            Task {
+                                let res = await AppVersion.checkLatestNpmVersion()
+                                await MainActor.run {
+                                    viewModel.updateCheckStatus = res
+                                    viewModel.isCheckingUpdates = false
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if viewModel.isCheckingUpdates {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                }
+                                Text(viewModel.isCheckingUpdates ? "Checking…" : "Check Updates")
+                            }
+                            .font(.system(size: 11))
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(viewModel.isCheckingUpdates)
+                    }
+
+                    if let status = viewModel.updateCheckStatus {
+                        switch status {
+                        case .upToDate(let ver):
+                            Text("Up to date (v\(ver))")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.green)
+                        case .updateAvailable(let latest, let cmd):
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("v\(latest) available on npm")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.orange)
+                                Button(viewModel.copiedUpdateCommand ? "Copied command!" : "Copy update command") {
+                                    SoundEffectManager.shared.play(.copyItem)
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(cmd, forType: .string)
+                                    viewModel.copiedUpdateCommand = true
+                                }
+                                .font(.system(size: 10))
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        case .unavailable(let msg):
+                            Text(msg)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
                 }
                 .padding(12)
             }
@@ -225,7 +286,7 @@ struct MainWindowView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Download local Whisper model (\(settings.whisperModel.shortLabel))")
                             .font(.headline)
-                        Text("One-time download for private, offline transcription on your MacBook.")
+                        Text("One-time download for private, offline transcription on your Mac.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }

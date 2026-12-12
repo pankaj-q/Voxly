@@ -255,7 +255,14 @@ enum SelfTestRunner {
             "Tech Hinglish failed: \(techHinglish)"
         )
 
-        print("All 18 VoxlySelfTest checks passed!")
+        // 18. Semantic version comparison for in-app update checks
+        check(AppVersion.isNewerVersion("1.0.1", than: "1.0.0") == true, "1.0.1 should be newer than 1.0.0")
+        check(AppVersion.isNewerVersion("1.1.0", than: "1.0.9") == true, "1.1.0 should be newer than 1.0.9")
+        check(AppVersion.isNewerVersion("2.0.0", than: "1.9.9") == true, "2.0.0 should be newer than 1.9.9")
+        check(AppVersion.isNewerVersion("1.0.0", than: "1.0.0") == false, "Equal version must not be newer")
+        check(AppVersion.isNewerVersion("1.0.0", than: "1.2.0") == false, "Older version must not be newer")
+
+        print("All 19 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

@@ -1,0 +1,46 @@
+name: Release & Publish to npm
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Extract version from tag
+        id: meta
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          npm version "$TAG_VER" --no-git-tag-version --allow-same-version >/dev/null
+          echo "version=$TAG_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Package & verify Voxly.app
+        env:
+          VOXLY_SIGN_IDENTITY: ${{ secrets.VOXLY_SIGN_IDENTITY || '-' }}
+        run: ./scripts/package_npm.sh
+
+      - name: Upload GitHub Release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            prebuilt/Voxly.app.tar.gz
+            prebuilt/manifest.json
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public
