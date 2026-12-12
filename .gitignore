@@ -74,3 +74,4 @@ playground.xcworkspace
 node_modules/
 prebuilt/
 *.tgz
+dist/

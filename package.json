@@ -14,7 +14,7 @@
     "node": ">=18.0.0"
   },
   "bin": {
-    "voxly": "./bin/voxly.mjs"
+    "voxly": "bin/voxly.mjs"
   },
   "files": [
     "bin/",
