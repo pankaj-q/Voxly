@@ -115,7 +115,7 @@ final class TextInserter {
         let snapshot = restoreClipboard ? capturePasteboard(pasteboard) : nil
 
         // Let any recently released modifier key (e.g. Right Option / Fn) settle cleanly
-        try? await Task.sleep(for: .milliseconds(35))
+        try? await Task.sleep(for: .milliseconds(15))
 
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
@@ -127,7 +127,7 @@ final class TextInserter {
         }
 
         // Give Electron / browser / terminal apps enough time to observe pasteboard update
-        try? await Task.sleep(for: .milliseconds(45))
+        try? await Task.sleep(for: .milliseconds(25))
         await sendKeyPress(virtualKey: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
 
         if pressEnterAfter {
@@ -160,7 +160,7 @@ final class TextInserter {
         return LiveDelta(deleteCount: deleteCount, appendText: appendText)
     }
 
-    private func sendKeyPress(virtualKey: CGKeyCode, flags: CGEventFlags, holdMs: Int = 12) async {
+    private func sendKeyPress(virtualKey: CGKeyCode, flags: CGEventFlags, holdMs: Int = 8) async {
         // Use .privateState so residual physical modifier keys (e.g. Right Option) never corrupt Cmd+V into Opt+Cmd+V
         guard let source = CGEventSource(stateID: .privateState),
               let keyDown = CGEvent(keyboardEventSource: source, virtualKey: virtualKey, keyDown: true),

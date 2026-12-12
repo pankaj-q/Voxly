@@ -319,7 +319,51 @@ enum SelfTestRunner {
             "Absolute tar entry must be rejected"
         )
 
-        print("All 22 VoxlySelfTest checks passed!")
+        // 22. Speech chunk splitter finds pause boundaries cleanly & detects active speech vs silence
+        let shortTone = [Float](repeating: 0.2, count: 16000 * 3)
+        check(
+            AudioRecorder.findBestSplitIndex(in: shortTone, minChunkSamples: 16000 * 5, maxChunkSamples: 16000 * 12) == nil,
+            "Clips shorter than minChunkSamples must not split early"
+        )
+
+        var speechWithPause = [Float]()
+        speechWithPause.reserveCapacity(16000 * 8)
+        for i in 0..<(16000 * 5 + 3200) {
+            speechWithPause.append(sin(2.0 * Float.pi * 240.0 * Float(i) / 16000.0) * 0.25)
+        }
+        let pauseStart = speechWithPause.count
+        speechWithPause.append(contentsOf: [Float](repeating: 0.0, count: 4800)) // 300ms silence
+        let pauseEnd = speechWithPause.count
+        for i in 0..<(16000 * 2) {
+            speechWithPause.append(sin(2.0 * Float.pi * 240.0 * Float(i) / 16000.0) * 0.25)
+        }
+        let splitIdx = AudioRecorder.findBestSplitIndex(
+            in: speechWithPause,
+            minChunkSamples: 16000 * 5,
+            maxChunkSamples: 16000 * 12
+        )
+        check(
+            splitIdx != nil && splitIdx! >= pauseStart && splitIdx! <= pauseEnd,
+            "Expected split index inside silence pause [\(pauseStart)...\(pauseEnd)], got: \(String(describing: splitIdx))"
+        )
+
+        check(AudioRecorder.hasActiveSpeech(in: [Float](repeating: 0.0002, count: 3200)) == false, "Silence must report no active speech")
+        check(AudioRecorder.hasActiveSpeech(in: [Float](repeating: 0.2, count: 3200)) == false, "Pure DC offset must not count as active speech")
+        let activeSine = (0..<3200).map { i -> Float in
+            sin(2.0 * Float.pi * 240.0 * Float(i) / 16000.0) * 0.2
+        }
+        check(AudioRecorder.hasActiveSpeech(in: activeSine) == true, "Active sine wave must report active speech")
+
+        // 23. Fast decoding options avoid multi-temperature retry storms & keep KV prefill cache active
+        let fastOpts = TranscriptionService.makeFastDecodingOptions(
+            language: nil,
+            detectLanguage: true,
+            promptTokens: nil
+        )
+        check(fastOpts.temperatureFallbackCount == 1, "Expected fast temperatureFallbackCount == 1")
+        check(fastOpts.usePrefillCache == true, "Expected prefill KV cache enabled when no custom promptTokens")
+
+        print("All 24 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

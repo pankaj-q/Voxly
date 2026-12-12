@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+@preconcurrency import AVFoundation
 import Foundation
 import Observation
 import os
@@ -38,6 +39,10 @@ final class FlowCoordinator {
     private let logger = Logger(subsystem: "com.pankaj.Voxly", category: "Coordinator")
     private var activeTask: Task<Void, Never>?
     private var liveStreamTask: Task<Void, Never>?
+    private var chunkPollTask: Task<Void, Never>?
+    private var inFlightChunkTask: Task<String?, Error>?
+    private var completedChunkTexts: [String] = []
+    private var chunkFallbackTriggered = false
     private var noticeDismissTask: Task<Void, Never>?
     private var isHandsFreeSession = false
     private var isFinishingRelease = false
@@ -98,6 +103,8 @@ final class FlowCoordinator {
 
     func shutdown() {
         liveStreamTask?.cancel()
+        stopBackgroundChunking(cancelInFlight: true)
+        transcriptionService.cancelAppleSpeechStreaming()
         permissions.stopLivePolling()
         hotkeyManager.stop()
         audioRecorder.cancelRecording()
@@ -157,6 +164,8 @@ final class FlowCoordinator {
         hotkeyManager.forceResetToIdle()
         liveStreamTask?.cancel()
         liveStreamTask = nil
+        stopBackgroundChunking(cancelInFlight: true)
+        transcriptionService.cancelAppleSpeechStreaming()
         activeTask?.cancel()
         audioRecorder.cancelRecording()
         Task {
@@ -192,6 +201,8 @@ final class FlowCoordinator {
             Analytics.capture("dictation_cancelled", properties: ["backend": settings.backend.rawValue])
             liveStreamTask?.cancel()
             liveStreamTask = nil
+            stopBackgroundChunking(cancelInFlight: true)
+            transcriptionService.cancelAppleSpeechStreaming()
             activeTask?.cancel()
             audioRecorder.cancelRecording()
             if !liveCommittedText.isEmpty {
@@ -234,6 +245,9 @@ final class FlowCoordinator {
 
         do {
             liveCommittedText = ""
+            completedChunkTexts.removeAll()
+            chunkFallbackTriggered = false
+            stopBackgroundChunking(cancelInFlight: true)
             isHandsFreeSession = handsFree
             lastError = nil
             // Update HUD & play cached sound immediately, then start prewarmed audio engine
@@ -241,13 +255,25 @@ final class FlowCoordinator {
             if settings.playSoundCues {
                 playCue(named: settings.startSoundName, volume: Float(settings.soundVolume))
             }
-            try audioRecorder.startRecording(deviceUID: settings.selectedMicUID)
+            let streamHandler: (@Sendable (AVAudioPCMBuffer) -> Void)? =
+                settings.backend == .appleSpeech
+                ? transcriptionService.beginAppleSpeechStreaming(languageCode: settings.languageCode)
+                : nil
+            try audioRecorder.startRecording(
+                deviceUID: settings.selectedMicUID,
+                onConvertedBuffer: streamHandler
+            )
+            if settings.backend != .appleSpeech {
+                startBackgroundChunkWorker()
+            }
             textInserter.beginLiveSession(captureClipboard: settings.restoreClipboard)
             Analytics.capture("dictation_started", properties: [
                 "hands_free": handsFree,
                 "backend": settings.backend.rawValue
             ])
         } catch {
+            transcriptionService.cancelAppleSpeechStreaming()
+            stopBackgroundChunking(cancelInFlight: true)
             hotkeyManager.forceResetToIdle()
             phase = .idle
             lastError = error.localizedDescription
@@ -255,9 +281,56 @@ final class FlowCoordinator {
         }
     }
 
-    private func startLiveStreamIfEnabled() {
-        liveStreamTask?.cancel()
-        liveStreamTask = nil
+    private func startBackgroundChunkWorker() {
+        chunkPollTask?.cancel()
+        chunkPollTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled,
+                      case .listening = self.phase,
+                      self.audioRecorder.isRecording,
+                      !self.chunkFallbackTriggered else {
+                    break
+                }
+                guard let chunk = self.audioRecorder.popReadySpeechChunk(minSeconds: 5.0, maxSeconds: 12.0) else {
+                    continue
+                }
+                guard AudioRecorder.hasActiveSpeech(in: chunk) else {
+                    continue
+                }
+                let settingsSnapshot = self.settings
+                let worker = Task<String?, Error> { [weak self] in
+                    guard let self else { return nil }
+                    let text = try await self.transcriptionService.transcribe(samples: chunk, settings: settingsSnapshot)
+                    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                self.inFlightChunkTask = worker
+                do {
+                    if let chunkText = try await worker.value, !chunkText.isEmpty {
+                        self.completedChunkTexts.append(chunkText)
+                    }
+                } catch is CancellationError {
+                    break
+                } catch {
+                    self.chunkFallbackTriggered = true
+                    break
+                }
+                if self.inFlightChunkTask == worker {
+                    self.inFlightChunkTask = nil
+                }
+            }
+        }
+    }
+
+    private func stopBackgroundChunking(cancelInFlight: Bool) {
+        chunkPollTask?.cancel()
+        chunkPollTask = nil
+        if cancelInFlight {
+            inFlightChunkTask?.cancel()
+            inFlightChunkTask = nil
+            completedChunkTexts.removeAll()
+        }
     }
 
     func finishRecording() {
@@ -266,6 +339,8 @@ final class FlowCoordinator {
 
         liveStreamTask?.cancel()
         liveStreamTask = nil
+        chunkPollTask?.cancel()
+        chunkPollTask = nil
 
         let targetApp = textInserter.frontmostAppName()
         let backendSnapshot = settings.backend
@@ -278,18 +353,24 @@ final class FlowCoordinator {
         activeTask?.cancel()
         activeTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.isFinishingRelease = false }
+            defer {
+                self.isFinishingRelease = false
+                self.inFlightChunkTask = nil
+                self.completedChunkTexts.removeAll()
+            }
 
-            // Let trailing syllable settle briefly, stop mic capture FIRST, then play stop cue so speaker chime never leaks into audio
-            try? await Task.sleep(for: .milliseconds(90))
-            let (samples, duration) = self.audioRecorder.stopRecording()
+            // Short trailing settle, stop mic capture FIRST, then play stop cue cleanly
+            try? await Task.sleep(for: .milliseconds(25))
+            let capture = self.audioRecorder.stopRecordingTail()
             if shouldPlayStopCue {
                 self.playCue(named: stopCueName, volume: cueVolume)
             }
             self.isHandsFreeSession = false
             self.hotkeyManager.forceResetToIdle()
 
-            guard samples.count > 2000, duration >= 0.12 else {
+            guard capture.allSamples.count > 2000, capture.duration >= 0.12 else {
+                self.inFlightChunkTask?.cancel()
+                self.transcriptionService.cancelAppleSpeechStreaming()
                 self.liveCommittedText = ""
                 self.textInserter.finishLiveSession(restoreClipboard: self.settings.restoreClipboard)
                 self.phase = .idle
@@ -299,10 +380,53 @@ final class FlowCoordinator {
             self.phase = .transcribing
 
             do {
-                let raw = try await self.transcriptionService.transcribe(
-                    samples: samples,
-                    settings: self.settings
-                )
+                let raw: String
+                if backendSnapshot == .appleSpeech {
+                    if let streamed = await self.transcriptionService.finishAppleSpeechStreaming(),
+                       !streamed.isEmpty {
+                        raw = streamed
+                    } else {
+                        raw = try await self.transcriptionService.transcribe(
+                            samples: capture.allSamples,
+                            settings: self.settings
+                        )
+                    }
+                } else {
+                    if let pendingWorker = self.inFlightChunkTask {
+                        self.inFlightChunkTask = nil
+                        do {
+                            if let pendingText = try await pendingWorker.value, !pendingText.isEmpty {
+                                self.completedChunkTexts.append(pendingText)
+                            }
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            self.chunkFallbackTriggered = true
+                        }
+                    }
+
+                    if !self.chunkFallbackTriggered && !self.completedChunkTexts.isEmpty {
+                        var tailText = ""
+                        if capture.tailSamples.count > 1600,
+                           AudioRecorder.hasActiveSpeech(in: capture.tailSamples) {
+                            tailText = try await self.transcriptionService.transcribe(
+                                samples: capture.tailSamples,
+                                settings: self.settings
+                            )
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        var parts = self.completedChunkTexts
+                        if !tailText.isEmpty {
+                            parts.append(tailText)
+                        }
+                        raw = parts.joined(separator: " ")
+                    } else {
+                        raw = try await self.transcriptionService.transcribe(
+                            samples: capture.allSamples,
+                            settings: self.settings
+                        )
+                    }
+                }
 
                 try Task.checkCancellation()
 
@@ -359,7 +483,7 @@ final class FlowCoordinator {
                     rawText: trimmedRaw,
                     finalText: finalText,
                     targetAppName: outcome.targetAppName,
-                    durationSeconds: duration,
+                    durationSeconds: capture.duration,
                     wordCount: words,
                     backendName: backendSnapshot.displayName
                 )
@@ -368,7 +492,7 @@ final class FlowCoordinator {
                     "backend": backendSnapshot.rawValue,
                     "cleanup_mode": cleanupSnapshot.rawValue,
                     "language": self.settings.languageCode,
-                    "duration_seconds": duration,
+                    "duration_seconds": capture.duration,
                     "word_count": words,
                     "pasted": outcome.pasted
                 ])

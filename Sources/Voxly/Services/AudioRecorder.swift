@@ -1,5 +1,5 @@
 import Accelerate
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreAudio
 import Foundation
 import Observation
@@ -118,7 +118,9 @@ final class FrequencyAnalyzer: @unchecked Sendable {
 private final class AudioSampleBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var chunkCursor = 0
     private var isCapturing = false
+    private var bufferHandler: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private let frequencyAnalyzer = FrequencyAnalyzer()
     private var latestBands: [Float] = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
 
@@ -129,10 +131,12 @@ private final class AudioSampleBuffer: @unchecked Sendable {
         interleaved: false
     )!
 
-    func beginCapture(reserveCapacity capacity: Int = 16000 * 30) {
+    func beginCapture(reserveCapacity capacity: Int = 16000 * 30, onConvertedBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil) {
         lock.lock()
         samples.removeAll(keepingCapacity: true)
         samples.reserveCapacity(capacity)
+        chunkCursor = 0
+        bufferHandler = onConvertedBuffer
         frequencyAnalyzer.reset()
         latestBands = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
         isCapturing = true
@@ -142,6 +146,7 @@ private final class AudioSampleBuffer: @unchecked Sendable {
     func appendAndAnalyze(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter, inputSampleRate: Double) {
         lock.lock()
         let active = isCapturing
+        let handler = bufferHandler
         lock.unlock()
         guard active else { return }
 
@@ -172,6 +177,8 @@ private final class AudioSampleBuffer: @unchecked Sendable {
         let count = Int(convertedBuffer.frameLength)
         guard count > 0 else { return }
 
+        handler?(convertedBuffer)
+
         let chunk = UnsafeBufferPointer(start: channelData, count: count)
         lock.lock()
         if isCapturing {
@@ -195,13 +202,50 @@ private final class AudioSampleBuffer: @unchecked Sendable {
         return snapshot
     }
 
+    func popReadyChunk(minSamples: Int, maxSamples: Int) -> [Float]? {
+        lock.lock()
+        guard isCapturing, samples.count - chunkCursor >= minSamples else {
+            lock.unlock()
+            return nil
+        }
+        let cursor = chunkCursor
+        let snapshotCount = samples.count
+        let sliceCopy = Array(samples[cursor..<snapshotCount])
+        lock.unlock()
+
+        guard let relativeSplit = AudioRecorder.findBestSplitIndex(
+            in: sliceCopy,
+            minChunkSamples: minSamples,
+            maxChunkSamples: maxSamples
+        ) else {
+            return nil
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard isCapturing, cursor == chunkCursor, cursor + relativeSplit <= samples.count else {
+            return nil
+        }
+        let chunk = Array(samples[cursor..<(cursor + relativeSplit)])
+        chunkCursor = cursor + relativeSplit
+        return chunk
+    }
+
     func drainSamples() -> [Float] {
+        drainSamplesWithTail().allSamples
+    }
+
+    func drainSamplesWithTail() -> (tailSamples: [Float], allSamples: [Float]) {
         lock.lock()
         isCapturing = false
+        bufferHandler = nil
         let captured = samples
+        let cursor = min(chunkCursor, captured.count)
+        let tail = cursor > 0 ? Array(captured[cursor..<captured.count]) : captured
         samples.removeAll(keepingCapacity: false)
+        chunkCursor = 0
         lock.unlock()
-        return captured
+        return (tail, captured)
     }
 
     func snapshotSamples() -> [Float] {
@@ -214,7 +258,9 @@ private final class AudioSampleBuffer: @unchecked Sendable {
     func clear() {
         lock.lock()
         isCapturing = false
+        bufferHandler = nil
         samples.removeAll(keepingCapacity: false)
+        chunkCursor = 0
         frequencyAnalyzer.reset()
         latestBands = Array(repeating: 0.06, count: FrequencyAnalyzer.bandCount)
         lock.unlock()
@@ -246,7 +292,10 @@ final class AudioRecorder {
         try? buildAndPrepareEngine(deviceUID: deviceUID)
     }
 
-    func startRecording(deviceUID: String = "default") throws {
+    func startRecording(
+        deviceUID: String = "default",
+        onConvertedBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil
+    ) throws {
         stopMeterOnly()
 
         if engine == nil || preparedDeviceUID != deviceUID {
@@ -255,7 +304,7 @@ final class AudioRecorder {
         }
 
         activeConverter?.reset()
-        bufferStore.beginCapture()
+        bufferStore.beginCapture(onConvertedBuffer: onConvertedBuffer)
 
         do {
             try engine?.start()
@@ -263,7 +312,7 @@ final class AudioRecorder {
             // Rebuild once if audio hardware route changed while idle
             teardownEngine()
             try buildAndPrepareEngine(deviceUID: deviceUID)
-            bufferStore.beginCapture()
+            bufferStore.beginCapture(onConvertedBuffer: onConvertedBuffer)
             try engine?.start()
         }
 
@@ -280,10 +329,23 @@ final class AudioRecorder {
         }
     }
 
-    func stopRecording() -> (samples: [Float], duration: TimeInterval) {
+    func popReadySpeechChunk(minSeconds: TimeInterval = 5.0, maxSeconds: TimeInterval = 12.0) -> [Float]? {
+        guard isRecording else { return nil }
+        let minSamples = max(16000 * 3, Int(minSeconds * 16000.0))
+        let maxSamples = max(minSamples + 16000, Int(maxSeconds * 16000.0))
+        return bufferStore.popReadyChunk(minSamples: minSamples, maxSamples: maxSamples)
+    }
+
+    func stopRecordingTail() -> (tailSamples: [Float], allSamples: [Float], duration: TimeInterval) {
         let duration = startedAt.map { Date().timeIntervalSince($0) } ?? 0
         stopEngineKeepPrepared()
-        return (bufferStore.drainSamples(), duration)
+        let drained = bufferStore.drainSamplesWithTail()
+        return (drained.tailSamples, drained.allSamples, duration)
+    }
+
+    func stopRecording() -> (samples: [Float], duration: TimeInterval) {
+        let result = stopRecordingTail()
+        return (result.allSamples, result.duration)
     }
 
     func currentSamplesSnapshot() -> [Float] {
@@ -474,6 +536,97 @@ final class AudioRecorder {
         }
 
         return trimmed
+    }
+
+    nonisolated static func hasActiveSpeech(in samples: [Float]) -> Bool {
+        let frameSize = 320
+        guard samples.count >= frameSize else { return false }
+
+        var mean: Float = 0
+        vDSP_meanv(samples, 1, &mean, vDSP_Length(samples.count))
+
+        let frameCount = samples.count / frameSize
+        var frameBuf = [Float](repeating: 0, count: frameSize)
+        return samples.withUnsafeBufferPointer { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            for f in 0..<frameCount {
+                var r: Float = 0
+                if abs(mean) > 1e-4 {
+                    var negMean = -mean
+                    vDSP_vsadd(base.advanced(by: f * frameSize), 1, &negMean, &frameBuf, 1, vDSP_Length(frameSize))
+                    vDSP_rmsqv(frameBuf, 1, &r, vDSP_Length(frameSize))
+                } else {
+                    vDSP_rmsqv(base.advanced(by: f * frameSize), 1, &r, vDSP_Length(frameSize))
+                }
+                if r > 0.0035 {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    nonisolated static func findBestSplitIndex(
+        in samples: [Float],
+        minChunkSamples: Int = 16000 * 5,
+        maxChunkSamples: Int = 16000 * 12
+    ) -> Int? {
+        guard samples.count >= minChunkSamples else { return nil }
+
+        let frameSize = 320 // 20ms @ 16kHz
+        let maxScanSamples = min(samples.count, maxChunkSamples)
+        let frameCount = maxScanSamples / frameSize
+        let minFrame = minChunkSamples / frameSize
+        guard frameCount > minFrame + 7 else { return nil }
+
+        // Remove DC offset on a scratch copy so quiet pauses measure accurately
+        var centered = Array(samples[0..<(frameCount * frameSize)])
+        var mean: Float = 0
+        vDSP_meanv(centered, 1, &mean, vDSP_Length(centered.count))
+        if abs(mean) > 1e-6 {
+            var negMean = -mean
+            vDSP_vsadd(centered, 1, &negMean, &centered, 1, vDSP_Length(centered.count))
+        }
+
+        var frameRMS = [Float](repeating: 0, count: frameCount)
+        centered.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for f in 0..<frameCount {
+                var r: Float = 0
+                vDSP_rmsqv(base.advanced(by: f * frameSize), 1, &r, vDSP_Length(frameSize))
+                frameRMS[f] = r
+            }
+        }
+
+        // 1. Prefer a natural silence pause (>= 140ms) past minChunkSamples
+        let pauseFrames = 7 // 140ms
+        let quietThreshold: Float = 0.0065
+        var quietRun = 0
+        for f in minFrame..<frameCount {
+            if frameRMS[f] < quietThreshold {
+                quietRun += 1
+                if quietRun >= pauseFrames {
+                    let midFrame = f - (quietRun / 2)
+                    return midFrame * frameSize
+                }
+            } else {
+                quietRun = 0
+            }
+        }
+
+        // 2. If user reached maxChunkSamples without a long pause, split at the quietest dip in the final 2.5s
+        guard samples.count >= maxChunkSamples else { return nil }
+        let searchStart = max(minFrame, frameCount - (16000 * 5 / 2) / frameSize)
+        var bestFrame = searchStart
+        var lowestEnergy = Float.greatestFiniteMagnitude
+        for f in searchStart..<frameCount {
+            let energy = frameRMS[f]
+            if energy < lowestEnergy {
+                lowestEnergy = energy
+                bestFrame = f
+            }
+        }
+        return bestFrame * frameSize
     }
 
     private func tickMeter() {

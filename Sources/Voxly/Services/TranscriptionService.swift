@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Foundation
 import Observation
 import Speech
@@ -21,6 +21,7 @@ final class TranscriptionService {
     private var whisperKit: WhisperKit?
     private var activeLoadTask: Task<WhisperKit, Error>?
     private var activeLoadingVariant: WhisperModelVariant?
+    private var activeAppleSpeechStream: AppleSpeechStreamSession?
 
     func isModelCachedLocally(_ variant: WhisperModelVariant, modelsDir: URL) -> Bool {
         localModelFolderURL(for: variant, modelsDir: modelsDir) != nil
@@ -132,7 +133,8 @@ final class TranscriptionService {
         samples rawSamples: [Float],
         settings: AppSettings
     ) async throws -> String {
-        guard rawSamples.count > 1600 else {
+        guard rawSamples.count > 1600,
+              AudioRecorder.hasActiveSpeech(in: rawSamples) else {
             return ""
         }
         let samples = AudioRecorder.normalizeSpeechAudio(rawSamples)
@@ -271,12 +273,12 @@ final class TranscriptionService {
             }
         }
 
-        // Use cpuAndGPU compute units so macOS does not stall for minutes compiling ANE graphs
+        // Route AudioEncoder + TextDecoder onto Apple Neural Engine with background prewarming so first dictation doesn't stall
         let compute = ModelComputeOptions(
             melCompute: .cpuAndGPU,
-            audioEncoderCompute: .cpuAndGPU,
-            textDecoderCompute: .cpuAndGPU,
-            prefillCompute: .cpuAndGPU
+            audioEncoderCompute: .cpuAndNeuralEngine,
+            textDecoderCompute: .cpuAndNeuralEngine,
+            prefillCompute: .cpuOnly
         )
 
         var didPurgeAndRetry = false
@@ -322,7 +324,7 @@ final class TranscriptionService {
                 computeOptions: compute,
                 verbose: false,
                 logLevel: .error,
-                prewarm: false,
+                prewarm: true,
                 load: true,
                 download: false
             )
@@ -382,44 +384,38 @@ final class TranscriptionService {
         var bestText = extractVerifiedText(bestResults)
         let detectedLang = bestResults.first?.language ?? ""
 
-        // Guard against misdetected languages (especially Urdu/Arabic script instead of Hindi, or false European guesses)
+        // Guard against misdetected languages using at most a single targeted retry instead of multi-pass chains
         if settings.whisperModel.isMultilingual && shouldDetectLanguage {
             let bestLogProb = meanLogProb(bestResults)
             let isArabicOrUrdu = Self.isArabicOrUrduDetection(languageCode: detectedLang, text: bestText)
+            let falsePositiveLangs: Set<String> = [
+                "nl", "cy", "nn", "la", "mi", "haw", "jw", "su", "yo", "sn", "so", "tg", "af", "fy", "lb", "br", "gd", "mt"
+            ]
 
             if settings.languageCode == "hinglish" {
-                if isArabicOrUrdu || ["mr", "ne", "pa"].contains(detectedLang) {
-                    // Spoken Hindi/Hinglish detected as Urdu/Indic script -> decode directly as Hindi ("hi")
+                if isArabicOrUrdu || ["mr", "ne", "pa"].contains(detectedLang) || bestText.isEmpty {
                     let hiPass = try await decodeForcedLanguage("hi", kit: kit, settings: settings, samples: samples)
                     if !hiPass.text.isEmpty && !Self.containsArabicScript(hiPass.text) {
                         bestResults = hiPass.results
                         bestText = hiPass.text
-                    } else {
+                    } else if bestText.isEmpty {
                         let enPass = try await decodeForcedLanguage("en", kit: kit, settings: settings, samples: samples)
                         if !enPass.text.isEmpty {
                             bestResults = enPass.results
                             bestText = enPass.text
                         }
                     }
-                } else if (detectedLang != "en" && detectedLang != "hi") || bestText.isEmpty || bestLogProb < -0.60 {
-                    // Outside en/hi or weak confidence -> compare forced English vs Hindi and keep highest-scoring non-Arabic output
-                    let enPass = try await decodeForcedLanguage("en", kit: kit, settings: settings, samples: samples)
-                    let hiPass = try await decodeForcedLanguage("hi", kit: kit, settings: settings, samples: samples)
-
-                    var chosen = enPass
-                    if !hiPass.text.isEmpty && !Self.containsArabicScript(hiPass.text) &&
-                        (chosen.text.isEmpty || hiPass.score > chosen.score + 0.05) {
-                        chosen = hiPass
-                    }
-                    if !chosen.text.isEmpty &&
-                        ((detectedLang != "en" && detectedLang != "hi") || bestText.isEmpty || chosen.score > bestLogProb + 0.10) {
-                        bestResults = chosen.results
-                        bestText = chosen.text
+                } else if detectedLang != "en" && detectedLang != "hi" {
+                    let fallbackLang = falsePositiveLangs.contains(detectedLang) ? "en" : "hi"
+                    let retry = try await decodeForcedLanguage(fallbackLang, kit: kit, settings: settings, samples: samples)
+                    if !retry.text.isEmpty && !Self.containsArabicScript(retry.text) &&
+                        (falsePositiveLangs.contains(detectedLang) || retry.score >= bestLogProb - 0.08) {
+                        bestResults = retry.results
+                        bestText = retry.text
                     }
                 }
             } else if settings.languageCode == "auto" {
                 if isArabicOrUrdu {
-                    // Never emit Urdu/Arabic script in Auto mode when user speaks Hindi; re-decode forced as Hindi ("hi")
                     let hiPass = try await decodeForcedLanguage("hi", kit: kit, settings: settings, samples: samples)
                     if !hiPass.text.isEmpty && !Self.containsArabicScript(hiPass.text) {
                         bestResults = hiPass.results
@@ -432,13 +428,9 @@ final class TranscriptionService {
                         }
                     }
                 } else {
-                    // Common short/accented English false-positive languages in Whisper
-                    let falsePositiveLangs: Set<String> = [
-                        "nl", "cy", "nn", "la", "mi", "haw", "jw", "su", "yo", "sn", "so", "tg", "af", "fy", "lb", "br", "gd", "mt"
-                    ]
                     let isShortClip = samples.count < 16_000 * 4
-                    let suspiciousLang = falsePositiveLangs.contains(detectedLang) || (isShortClip && bestLogProb < -0.55)
-                    if suspiciousLang && detectedLang != "en" {
+                    let suspiciousLang = falsePositiveLangs.contains(detectedLang) || (isShortClip && bestLogProb < -0.75)
+                    if suspiciousLang && detectedLang != "en" && detectedLang != "hi" {
                         let enPass = try await decodeForcedLanguage("en", kit: kit, settings: settings, samples: samples)
                         if !enPass.text.isEmpty && (falsePositiveLangs.contains(detectedLang) || enPass.score >= bestLogProb - 0.08) {
                             bestResults = enPass.results
@@ -474,15 +466,27 @@ final class TranscriptionService {
         detectLanguage: Bool,
         promptTokens: [Int]?
     ) -> DecodingOptions {
+        Self.makeFastDecodingOptions(
+            language: language,
+            detectLanguage: detectLanguage,
+            promptTokens: promptTokens
+        )
+    }
+
+    static func makeFastDecodingOptions(
+        language: String?,
+        detectLanguage: Bool,
+        promptTokens: [Int]?
+    ) -> DecodingOptions {
         DecodingOptions(
             verbose: false,
             task: .transcribe,
             language: language,
             temperature: 0.0,
             temperatureIncrementOnFallback: 0.2,
-            temperatureFallbackCount: 3,
+            temperatureFallbackCount: 1,
             usePrefillPrompt: true,
-            usePrefillCache: promptTokens == nil && !detectLanguage,
+            usePrefillCache: promptTokens == nil,
             detectLanguage: detectLanguage,
             skipSpecialTokens: true,
             withoutTimestamps: true,
@@ -581,7 +585,45 @@ final class TranscriptionService {
         }
     }
 
-    // MARK: - Apple Speech Fallback
+    // MARK: - Apple Speech Streaming & Fallback
+
+    func beginAppleSpeechStreaming(languageCode: String) -> (@Sendable (AVAudioPCMBuffer) -> Void)? {
+        cancelAppleSpeechStreaming()
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            return nil
+        }
+
+        let locale = Self.appleSpeechLocale(for: languageCode)
+        guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(),
+              recognizer.isAvailable else {
+            return nil
+        }
+
+        let session = AppleSpeechStreamSession(recognizer: recognizer)
+        activeAppleSpeechStream = session
+        return { buffer in
+            session.append(buffer)
+        }
+    }
+
+    func finishAppleSpeechStreaming() async -> String? {
+        guard let session = activeAppleSpeechStream else { return nil }
+        activeAppleSpeechStream = nil
+        return await session.finishAndWait(timeoutMs: 900)
+    }
+
+    func cancelAppleSpeechStreaming() {
+        activeAppleSpeechStream?.cancel()
+        activeAppleSpeechStream = nil
+    }
+
+    private static func appleSpeechLocale(for languageCode: String) -> Locale {
+        switch languageCode {
+        case "auto": return Locale.current
+        case "hinglish": return Locale(identifier: "hi-IN")
+        default: return Locale(identifier: languageCode)
+        }
+    }
 
     private func transcribeWithAppleSpeech(samples: [Float], languageCode: String) async throws -> String {
         let status = SFSpeechRecognizer.authorizationStatus()
@@ -596,12 +638,7 @@ final class TranscriptionService {
             }
         }
 
-        let locale: Locale
-        switch languageCode {
-        case "auto": locale = Locale.current
-        case "hinglish": locale = Locale(identifier: "hi-IN")
-        default: locale = Locale(identifier: languageCode)
-        }
+        let locale = Self.appleSpeechLocale(for: languageCode)
         guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer() else {
             throw NSError(
                 domain: "Voxly.AppleSpeech",
@@ -625,6 +662,9 @@ final class TranscriptionService {
         let request = SFSpeechURLRecognitionRequest(url: tempURL)
         request.shouldReportPartialResults = false
         request.addsPunctuation = true
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
 
         return try await withCheckedThrowingContinuation { continuation in
             var didResume = false
@@ -737,5 +777,129 @@ final class TranscriptionService {
             data.append(contentsOf: withUnsafeBytes(of: int16.littleEndian) { Array($0) })
         }
         return data
+    }
+}
+
+private final class AppleSpeechStreamSession: @unchecked Sendable {
+    private let lock = NSLock()
+    private let request: SFSpeechAudioBufferRecognitionRequest
+    private var task: SFSpeechRecognitionTask?
+    private var latestTranscript = ""
+    private var isFinished = false
+    private var isCancelled = false
+    private var continuation: CheckedContinuation<String?, Never>?
+
+    init(recognizer: SFSpeechRecognizer) {
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.addsPunctuation = true
+        if recognizer.supportsOnDeviceRecognition {
+            req.requiresOnDeviceRecognition = true
+        }
+        self.request = req
+
+        self.task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            guard let self else { return }
+            self.handleCallback(result: result, error: error)
+        }
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        let active = !isFinished && !isCancelled
+        lock.unlock()
+        guard active else { return }
+        request.append(buffer)
+    }
+
+    func finishAndWait(timeoutMs: Int) async -> String? {
+        request.endAudio()
+
+        return await withCheckedContinuation { cont in
+            lock.lock()
+            if isCancelled {
+                lock.unlock()
+                cont.resume(returning: nil)
+                return
+            }
+            if isFinished {
+                let text = latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                lock.unlock()
+                cont.resume(returning: text.isEmpty ? nil : text)
+                return
+            }
+            continuation = cont
+            lock.unlock()
+
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(timeoutMs))
+                self?.resolveTimeout()
+            }
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        isCancelled = true
+        let cont = continuation
+        continuation = nil
+        let activeTask = task
+        task = nil
+        lock.unlock()
+
+        request.endAudio()
+        activeTask?.cancel()
+        cont?.resume(returning: nil)
+    }
+
+    private func handleCallback(result: SFSpeechRecognitionResult?, error: Error?) {
+        lock.lock()
+        guard !isCancelled else {
+            lock.unlock()
+            return
+        }
+        if let result {
+            let formatted = result.bestTranscription.formattedString
+            if !formatted.isEmpty {
+                latestTranscript = formatted
+            }
+            if result.isFinal {
+                isFinished = true
+                let cont = continuation
+                continuation = nil
+                let finalText = latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                lock.unlock()
+                cont?.resume(returning: finalText.isEmpty ? nil : finalText)
+                return
+            }
+        }
+        if error != nil {
+            isFinished = true
+            let cont = continuation
+            continuation = nil
+            let partial = latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            lock.unlock()
+            cont?.resume(returning: partial.isEmpty ? nil : partial)
+            return
+        }
+        lock.unlock()
+    }
+
+    private func resolveTimeout() {
+        lock.lock()
+        guard !isFinished, !isCancelled else {
+            lock.unlock()
+            return
+        }
+        isFinished = true
+        let cont = continuation
+        continuation = nil
+        let partial = latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeTask = task
+        task = nil
+        lock.unlock()
+
+        activeTask?.finish()
+        cont?.resume(returning: partial.isEmpty ? nil : partial)
     }
 }
