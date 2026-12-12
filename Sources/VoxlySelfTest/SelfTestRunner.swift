@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import VoxlyCore
 
@@ -289,7 +290,36 @@ enum SelfTestRunner {
             "file:// URL scheme must be rejected"
         )
 
-        print("All 21 VoxlySelfTest checks passed!")
+        // 21. In-app updater SHA-512 / SHA-1 integrity & archive path safety checks
+        let sampleBytes = Data("voxly-update-payload".utf8)
+        let sha512Str = "sha512-" + Data(SHA512.hash(data: sampleBytes)).base64EncodedString()
+        let sha1Hex = Insecure.SHA1.hash(data: sampleBytes).map { String(format: "%02x", $0) }.joined()
+        check(
+            AppVersion.verifyIntegrity(data: sampleBytes, integrity: sha512Str, shasum: "") == true,
+            "SHA-512 integrity check failed"
+        )
+        check(
+            AppVersion.verifyIntegrity(data: Data("tampered".utf8), integrity: sha512Str, shasum: "") == false,
+            "Tampered SHA-512 data must fail"
+        )
+        check(
+            AppVersion.verifyIntegrity(data: sampleBytes, integrity: nil, shasum: sha1Hex) == true,
+            "SHA-1 fallback integrity check failed"
+        )
+        check(
+            AppVersion.isSafeTarListing("Voxly.app/\nVoxly.app/Contents/MacOS/Voxly\n", allowedRootPrefix: "Voxly.app") == true,
+            "Clean Voxly.app tar listing rejected"
+        )
+        check(
+            AppVersion.isSafeTarListing("Voxly.app/\n../evil\n", allowedRootPrefix: "Voxly.app") == false,
+            "Path traversal tar entry must be rejected"
+        )
+        check(
+            AppVersion.isSafeTarListing("/Applications/Voxly.app\n", allowedRootPrefix: "Voxly.app") == false,
+            "Absolute tar entry must be rejected"
+        )
+
+        print("All 22 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

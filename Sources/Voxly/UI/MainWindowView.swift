@@ -33,7 +33,9 @@ final class MainWindowViewModel {
     var copiedRecordID: UUID?
     var showCustomUISounds = false
     var isCheckingUpdates = false
+    var isUpdatingApp = false
     var updateCheckStatus: AppVersion.UpdateCheckResult?
+    var updateErrorMessage: String?
     var copiedUpdateCommand = false
 }
 
@@ -110,10 +112,12 @@ struct MainWindowView: View {
                     Divider()
                         .padding(.vertical, 2)
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Button {
                             SoundEffectManager.shared.play(.refreshAction)
                             viewModel.isCheckingUpdates = true
+                            viewModel.updateErrorMessage = nil
+                            viewModel.copiedUpdateCommand = false
                             Task {
                                 let res = await AppVersion.checkLatestNpmVersion()
                                 await MainActor.run {
@@ -133,7 +137,38 @@ struct MainWindowView: View {
                             .font(.system(size: 11))
                         }
                         .buttonStyle(.borderless)
-                        .disabled(viewModel.isCheckingUpdates)
+                        .disabled(viewModel.isCheckingUpdates || viewModel.isUpdatingApp)
+
+                        if case .updateAvailable(let info) = viewModel.updateCheckStatus {
+                            Spacer(minLength: 2)
+                            Button {
+                                SoundEffectManager.shared.play(.addOrSuccess)
+                                viewModel.isUpdatingApp = true
+                                viewModel.updateErrorMessage = nil
+                                Task {
+                                    do {
+                                        try await AppVersion.installUpdateAndRelaunch(info)
+                                    } catch {
+                                        await MainActor.run {
+                                            viewModel.isUpdatingApp = false
+                                            viewModel.updateErrorMessage = error.localizedDescription
+                                            SoundEffectManager.shared.play(.errorAlert)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                if viewModel.isUpdatingApp {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Text("Update")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(viewModel.isUpdatingApp)
+                            .help("Install v\(info.version) and relaunch Voxly")
+                        }
                     }
 
                     if let status = viewModel.updateCheckStatus {
@@ -142,20 +177,33 @@ struct MainWindowView: View {
                             Text("Up to date (v\(ver))")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.green)
-                        case .updateAvailable(let latest, let cmd):
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("v\(latest) available on npm")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.orange)
-                                Button(viewModel.copiedUpdateCommand ? "Copied command!" : "Copy update command") {
+                        case .updateAvailable(let info):
+                            HStack(spacing: 6) {
+                                Text(
+                                    viewModel.isUpdatingApp
+                                        ? "Installing v\(info.version)…"
+                                        : "v\(info.version) ready to install"
+                                )
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.orange)
+                                Spacer()
+                                Button {
                                     SoundEffectManager.shared.play(.copyItem)
                                     NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(cmd, forType: .string)
+                                    NSPasteboard.general.setString(info.installCommand, forType: .string)
                                     viewModel.copiedUpdateCommand = true
+                                } label: {
+                                    Image(systemName: viewModel.copiedUpdateCommand ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 10))
                                 }
-                                .font(.system(size: 10))
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .buttonStyle(.borderless)
+                                .help("Copy npm command: \(info.installCommand)")
+                            }
+                            if let err = viewModel.updateErrorMessage {
+                                Text(err)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.red)
+                                    .lineLimit(2)
                             }
                         case .unavailable(let msg):
                             Text(msg)
