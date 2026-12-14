@@ -5,6 +5,7 @@ Sources/
 dist/
 tests/
 website/
+launch-video/
 vercel.json
 Package.swift
 Package.resolved

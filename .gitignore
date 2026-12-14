@@ -76,3 +76,4 @@ prebuilt/
 *.tgz
 dist/
 .vercel
+launch-video

@@ -10,6 +10,7 @@
 Sources/
 bin/
 dist/
+launch-video/
 prebuilt/
 scripts/
 tests/
