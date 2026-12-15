@@ -1205,8 +1205,20 @@ kbd {
 }
 
 @media (max-width: 640px) {
+  .nav-inner {
+    padding: 12px 16px;
+    gap: 10px;
+  }
+  .nav-links {
+    gap: 12px;
+    font-size: 13px;
+  }
   .nav-links .hide-mobile {
     display: none;
+  }
+  .nav-cta {
+    padding: 6px 12px !important;
+    font-size: 12.5px;
   }
   .facts-grid,
   .feature-grid {
@@ -1242,4 +1254,128 @@ kbd {
   .mic-ring {
     animation: none !important;
   }
+}
+
+/* Feedback Section */
+.feedback-lead {
+  margin: 0 0 20px;
+  color: var(--ink-secondary);
+  font-size: 15.5px;
+}
+
+.feedback-meta-links a {
+  font-size: 14px;
+  font-weight: 600;
+  border-bottom: 1.5px solid var(--ink);
+}
+
+.feedback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.feedback-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.feedback-tabs {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.feedback-tab {
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.feedback-tab.active {
+  background: var(--ink);
+  color: var(--bg-elevated);
+}
+
+.feedback-select,
+.feedback-field input,
+.feedback-field textarea {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  transition: border-color 0.16s ease;
+}
+
+.feedback-select {
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.feedback-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.feedback-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.feedback-field input:focus,
+.feedback-field textarea:focus,
+.feedback-select:focus {
+  outline: none;
+  border-color: var(--ink);
+}
+
+.feedback-field textarea {
+  resize: vertical;
+  min-height: 92px;
+}
+
+.feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.feedback-copy {
+  height: 44px;
+  padding: 0 18px;
+  font-size: 13.5px;
+}
+
+.feedback-status {
+  margin: 0;
+  min-height: 18px;
+  font-size: 12.5px;
+  color: var(--ink-tertiary);
+}
+
+.feedback-status.is-error {
+  color: var(--accent-rec);
+}
+
+.feedback-status.is-ok {
+  color: var(--accent-live);
 }

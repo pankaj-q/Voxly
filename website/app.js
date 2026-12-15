@@ -369,6 +369,89 @@ document.addEventListener("DOMContentLoaded", () => {
   syncLatestVersion();
   wireCopyButtons();
   wireDictationAndVoiceStage();
+  wireFeedbackSection();
   wireScrollReveals();
   wireDocsScrollSpy();
 });
+
+async function wireFeedbackSection() {
+  const form = document.getElementById("feedback-form");
+  if (!form) return;
+
+  const tabs = form.querySelectorAll("[data-feedback-type]");
+  const osSelect = document.getElementById("feedback-os");
+  const titleInput = document.getElementById("feedback-title");
+  const bodyInput = document.getElementById("feedback-body");
+  const copyBtn = document.getElementById("feedback-copy-btn");
+  const statusEl = document.getElementById("feedback-status");
+
+  let activeType = "Idea";
+  const detected = await detectVisitorPlatform();
+  if (osSelect) {
+    if (detected.id === "win-arm64") osSelect.value = "Windows 10/11 (ARM64)";
+    else if (detected.id === "win-x64") osSelect.value = "Windows 10/11 (x64)";
+    else osSelect.value = "macOS (Apple Silicon)";
+  }
+
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      activeType = tab.getAttribute("data-feedback-type") || "Idea";
+      tabs.forEach((t) => t.classList.toggle("active", t === tab));
+    });
+  });
+
+  const buildPayload = () => {
+    const summary = (titleInput?.value || "").trim();
+    const details = (bodyInput?.value || "").trim();
+    const os = osSelect?.value || "Unknown OS";
+    const version = document.querySelector("[data-latest-version]")?.textContent || FALLBACK_VERSION;
+    if (!summary || !details) return null;
+
+    const fullTitle = `[${activeType}] ${summary}`;
+    const fullBody = [
+      `**Category:** ${activeType}`,
+      `**OS:** ${os}`,
+      `**Voxly Version:** ${version}`,
+      "",
+      details,
+    ].join("\n");
+
+    return { fullTitle, fullBody };
+  };
+
+  const setStatus = (msg, kind = "") => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.className = `feedback-status${kind ? ` ${kind}` : ""}`;
+  };
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const payload = buildPayload();
+    if (!payload) {
+      setStatus("Please fill in both a short summary and details.", "is-error");
+      return;
+    }
+    const url = `https://github.com/pankaj-q/Voxly/issues/new?title=${encodeURIComponent(
+      payload.fullTitle
+    )}&body=${encodeURIComponent(payload.fullBody)}`;
+    window.open(url, "_blank", "noopener,noreferrer");
+    setStatus("Opened pre-filled feedback on GitHub. Thanks for helping improve Voxly!", "is-ok");
+  });
+
+  if (copyBtn) {
+    copyBtn.addEventListener("click", async () => {
+      const payload = buildPayload();
+      if (!payload) {
+        setStatus("Write a short summary and details first to copy.", "is-error");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(`${payload.fullTitle}\n\n${payload.fullBody}`);
+        setStatus("Feedback copied to clipboard.", "is-ok");
+      } catch {
+        setStatus("Clipboard copy blocked by browser.", "is-error");
+      }
+    });
+  }
+}

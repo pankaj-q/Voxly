@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=11" />
 </head>
 <body>
   <header class="site-header">
@@ -27,6 +27,7 @@
         <a class="hide-mobile" href="#features">Features</a>
         <a class="hide-mobile" href="#hinglish">Hinglish</a>
         <a href="./docs.html">Documentation</a>
+        <a class="hide-mobile" href="#feedback">Feedback</a>
         <a class="hide-mobile" href="https://github.com/pankaj-q/Voxly" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a class="nav-cta" data-download-link href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-macos-arm64.tar.gz">Download</a>
       </nav>
@@ -339,6 +340,73 @@
         </div>
       </div>
     </section>
+
+    <section class="section" id="feedback">
+      <div class="container">
+        <div class="split-grid" data-reveal>
+          <div class="card-minimal">
+            <div class="section-label">Feedback &amp; Ideas</div>
+            <h2>
+              Help shape what <em class="hl-mark">Voxly</em> builds next.
+            </h2>
+            <p class="feedback-lead">
+              Using Voxly on macOS or Windows? Share feature ideas, workflow improvements, or report a bug directly in seconds — no account setup required until you choose to post.
+            </p>
+            <div class="feedback-meta-links">
+              <a href="https://github.com/pankaj-q/Voxly/issues" target="_blank" rel="noopener noreferrer">
+                Browse existing ideas &amp; issues →
+              </a>
+            </div>
+          </div>
+
+          <form class="card-minimal feedback-form" id="feedback-form" novalidate>
+            <div class="feedback-row">
+              <div class="feedback-tabs" role="tablist" aria-label="Feedback category">
+                <button type="button" class="feedback-tab active" data-feedback-type="Idea">Idea</button>
+                <button type="button" class="feedback-tab" data-feedback-type="Bug">Bug / Issue</button>
+                <button type="button" class="feedback-tab" data-feedback-type="Thought">Thought</button>
+              </div>
+
+              <select class="feedback-select" id="feedback-os" aria-label="Your Operating System">
+                <option value="macOS (Apple Silicon)">macOS (arm64)</option>
+                <option value="Windows 10/11 (x64)">Windows (x64)</option>
+                <option value="Windows 10/11 (ARM64)">Windows (ARM64)</option>
+              </select>
+            </div>
+
+            <div class="feedback-field">
+              <label for="feedback-title">Summary</label>
+              <input
+                type="text"
+                id="feedback-title"
+                maxlength="120"
+                placeholder="e.g. Add custom pause timing or report paste issue in Notion"
+                required
+              />
+            </div>
+
+            <div class="feedback-field">
+              <label for="feedback-body">Your thoughts or steps</label>
+              <textarea
+                id="feedback-body"
+                rows="4"
+                placeholder="Tell us what feels great, what can be smoother, or what broke on your Mac/Windows setup..."
+                required
+              ></textarea>
+            </div>
+
+            <div class="feedback-actions">
+              <button type="submit" class="btn-primary">Submit Feedback →</button>
+              <button type="button" class="copy-btn feedback-copy" id="feedback-copy-btn">
+                <span data-copy-label>Copy Text</span>
+              </button>
+            </div>
+
+            <p class="feedback-status" id="feedback-status" aria-live="polite"></p>
+          </form>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer">
@@ -346,6 +414,7 @@
       <div>Voxly · Native macOS 15+ &amp; Windows 10/11 Voice-to-Text · MIT License</div>
       <div class="footer-links">
         <a href="./docs.html">Documentation</a>
+        <a href="#feedback">Feedback</a>
         <a href="./docs.html#cli">CLI Commands</a>
         <a href="https://www.npmjs.com/package/voxly" target="_blank" rel="noopener noreferrer">npm</a>
         <a href="https://github.com/pankaj-q/Voxly/releases" target="_blank" rel="noopener noreferrer">Releases</a>
@@ -354,6 +423,6 @@
     </div>
   </footer>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=11"></script>
 </body>
 </html>
