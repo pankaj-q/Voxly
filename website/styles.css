@@ -1339,6 +1339,20 @@ kbd {
   color: var(--ink-secondary);
 }
 
+.feedback-optional {
+  font-weight: 400;
+  color: var(--ink-tertiary);
+}
+
+.sr-only-honeypot {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .feedback-field input:focus,
 .feedback-field textarea:focus,
 .feedback-select:focus {

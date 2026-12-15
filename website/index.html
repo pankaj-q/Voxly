@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=12" />
 </head>
 <body>
   <header class="site-header">
@@ -350,7 +350,7 @@
               Help shape what <em class="hl-mark">Voxly</em> builds next.
             </h2>
             <p class="feedback-lead">
-              Using Voxly on macOS or Windows? Share feature ideas, workflow improvements, or report a bug directly in seconds — no account setup required until you choose to post.
+              Using Voxly on macOS or Windows? Send your ideas, improvements, or bug reports straight to our inbox in one click — no login required.
             </p>
             <div class="feedback-meta-links">
               <a href="https://github.com/pankaj-q/Voxly/issues" target="_blank" rel="noopener noreferrer">
@@ -360,6 +360,8 @@
           </div>
 
           <form class="card-minimal feedback-form" id="feedback-form" novalidate>
+            <input type="checkbox" id="feedback-botcheck" class="sr-only-honeypot" tabindex="-1" autocomplete="off" />
+
             <div class="feedback-row">
               <div class="feedback-tabs" role="tablist" aria-label="Feedback category">
                 <button type="button" class="feedback-tab active" data-feedback-type="Idea">Idea</button>
@@ -395,8 +397,22 @@
               ></textarea>
             </div>
 
+            <div class="feedback-field">
+              <label for="feedback-email">Your Email <span class="feedback-optional">(optional, for a reply)</span></label>
+              <input
+                type="email"
+                id="feedback-email"
+                maxlength="120"
+                placeholder="you@example.com"
+                autocomplete="email"
+              />
+            </div>
+
             <div class="feedback-actions">
-              <button type="submit" class="btn-primary">Submit Feedback →</button>
+              <button type="submit" class="btn-primary" id="feedback-submit-btn">Send Feedback →</button>
+              <button type="button" class="copy-btn feedback-copy" id="feedback-github-btn">
+                Post on GitHub
+              </button>
               <button type="button" class="copy-btn feedback-copy" id="feedback-copy-btn">
                 <span data-copy-label>Copy Text</span>
               </button>
@@ -423,6 +439,6 @@
     </div>
   </footer>
 
-  <script type="module" src="./app.js?v=11"></script>
+  <script type="module" src="./app.js?v=12"></script>
 </body>
 </html>

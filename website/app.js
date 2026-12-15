@@ -378,10 +378,17 @@ async function wireFeedbackSection() {
   const form = document.getElementById("feedback-form");
   if (!form) return;
 
+  // Paste your free public Web3Forms access key from https://web3forms.com/ here:
+  const WEB3FORMS_ACCESS_KEY = "d7b4c42c-9264-4109-b248-f8d03c9557f1";
+
   const tabs = form.querySelectorAll("[data-feedback-type]");
   const osSelect = document.getElementById("feedback-os");
   const titleInput = document.getElementById("feedback-title");
   const bodyInput = document.getElementById("feedback-body");
+  const emailInput = document.getElementById("feedback-email");
+  const botcheckInput = document.getElementById("feedback-botcheck");
+  const submitBtn = document.getElementById("feedback-submit-btn");
+  const githubBtn = document.getElementById("feedback-github-btn");
   const copyBtn = document.getElementById("feedback-copy-btn");
   const statusEl = document.getElementById("feedback-status");
 
@@ -403,20 +410,24 @@ async function wireFeedbackSection() {
   const buildPayload = () => {
     const summary = (titleInput?.value || "").trim();
     const details = (bodyInput?.value || "").trim();
+    const replyEmail = (emailInput?.value || "").trim();
     const os = osSelect?.value || "Unknown OS";
     const version = document.querySelector("[data-latest-version]")?.textContent || FALLBACK_VERSION;
     if (!summary || !details) return null;
 
     const fullTitle = `[${activeType}] ${summary}`;
     const fullBody = [
-      `**Category:** ${activeType}`,
-      `**OS:** ${os}`,
-      `**Voxly Version:** ${version}`,
+      `Category: ${activeType}`,
+      `OS: ${os}`,
+      `Voxly Version: ${version}`,
+      replyEmail ? `User Email: ${replyEmail}` : null,
       "",
       details,
-    ].join("\n");
+    ]
+      .filter((line) => line !== null)
+      .join("\n");
 
-    return { fullTitle, fullBody };
+    return { fullTitle, fullBody, summary, details, replyEmail, os, version };
   };
 
   const setStatus = (msg, kind = "") => {
@@ -425,19 +436,78 @@ async function wireFeedbackSection() {
     statusEl.className = `feedback-status${kind ? ` ${kind}` : ""}`;
   };
 
-  form.addEventListener("submit", (e) => {
+  form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (botcheckInput?.checked) return;
+
     const payload = buildPayload();
     if (!payload) {
       setStatus("Please fill in both a short summary and details.", "is-error");
       return;
     }
-    const url = `https://github.com/pankaj-q/Voxly/issues/new?title=${encodeURIComponent(
-      payload.fullTitle
-    )}&body=${encodeURIComponent(payload.fullBody)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
-    setStatus("Opened pre-filled feedback on GitHub. Thanks for helping improve Voxly!", "is-ok");
+
+    if (!WEB3FORMS_ACCESS_KEY) {
+      setStatus("Direct email endpoint isn't linked yet — click \"Post on GitHub\" or add WEB3FORMS_ACCESS_KEY in website/app.js.", "is-error");
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Sending…";
+    }
+    setStatus("Sending your feedback…");
+
+    try {
+      const res = await fetch("https://api.web3forms.com/submit", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          access_key: WEB3FORMS_ACCESS_KEY,
+          subject: `[Voxly ${payload.version}] ${payload.fullTitle}`,
+          from_name: `Voxly User (${payload.os})`,
+          ...(payload.replyEmail ? { email: payload.replyEmail, replyto: payload.replyEmail } : {}),
+          category: activeType,
+          operating_system: payload.os,
+          app_version: payload.version,
+          message: payload.details,
+        }),
+      });
+
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        if (titleInput) titleInput.value = "";
+        if (bodyInput) bodyInput.value = "";
+        setStatus("Sent directly to our inbox. Thank you for helping make Voxly better!", "is-ok");
+      } else {
+        setStatus(data?.message || "Could not send right now. Try \"Post on GitHub\" or \"Copy Text\".", "is-error");
+      }
+    } catch {
+      setStatus("Network error while sending. Try \"Post on GitHub\" or \"Copy Text\".", "is-error");
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Send Feedback →";
+      }
+    }
   });
+
+  if (githubBtn) {
+    githubBtn.addEventListener("click", () => {
+      const payload = buildPayload();
+      if (!payload) {
+        setStatus("Write a short summary and details first to post on GitHub.", "is-error");
+        return;
+      }
+      const url = `https://github.com/pankaj-q/Voxly/issues/new?title=${encodeURIComponent(
+        payload.fullTitle
+      )}&body=${encodeURIComponent(payload.fullBody)}`;
+      window.open(url, "_blank", "noopener,noreferrer");
+      setStatus("Opened pre-filled issue on GitHub.", "is-ok");
+    });
+  }
 
   if (copyBtn) {
     copyBtn.addEventListener("click", async () => {
