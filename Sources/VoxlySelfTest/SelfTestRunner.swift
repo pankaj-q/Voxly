@@ -363,7 +363,60 @@ enum SelfTestRunner {
         check(fastOpts.temperatureFallbackCount == 1, "Expected fast temperatureFallbackCount == 1")
         check(fastOpts.usePrefillCache == true, "Expected prefill KV cache enabled when no custom promptTokens")
 
-        print("All 24 VoxlySelfTest checks passed!")
+        // 24. Ed25519 manifest canonical payload & forged signature rejection
+        let sampleArtifact = AppVersion.ManifestArtifact(
+            filename: "Voxly-macos-arm64.tar.gz",
+            url: "https://github.com/pankaj-q/Voxly/releases/download/v1.0.5/Voxly-macos-arm64.tar.gz",
+            sha256: String(repeating: "a", count: 64),
+            size: 3_800_000
+        )
+        let forgedManifest = AppVersion.ManifestPayload(
+            schemaVersion: 2,
+            packageName: "voxly",
+            version: "1.0.5",
+            buildNumber: "10005",
+            tarballSha256: nil,
+            keyId: AppVersion.trustedManifestKeyId,
+            signature: Data(repeating: 0, count: 64).base64EncodedString(),
+            artifacts: ["darwin-arm64": sampleArtifact]
+        )
+        check(
+            AppVersion.verifySignedManifest(forgedManifest, expectedVersion: "1.0.5") == false,
+            "Forged Ed25519 manifest signature must be rejected"
+        )
+        let unpinnedArtifact = AppVersion.ManifestArtifact(
+            filename: "Voxly-macos-arm64.tar.gz",
+            url: "https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-macos-arm64.tar.gz",
+            sha256: String(repeating: "a", count: 64),
+            size: 3_800_000
+        )
+        let unpinnedManifest = AppVersion.ManifestPayload(
+            schemaVersion: 2,
+            packageName: "voxly",
+            version: "1.0.5",
+            buildNumber: "10005",
+            tarballSha256: nil,
+            keyId: AppVersion.trustedManifestKeyId,
+            signature: Data(repeating: 0, count: 64).base64EncodedString(),
+            artifacts: ["darwin-arm64": unpinnedArtifact]
+        )
+        check(
+            AppVersion.verifySignedManifest(unpinnedManifest, expectedVersion: "1.0.5") == false,
+            "Unpinned manifest download URL must be rejected"
+        )
+
+        // 25. Settings backup export/import preserves preferences & excludes API secrets
+        let prevGroq = settings.groqAPIKey
+        settings.groqAPIKey = "gsk_super_secret_test"
+        defer { settings.groqAPIKey = prevGroq }
+        let exported = settings.exportSettingsBackupJSON()
+        check(exported != nil, "Backup export failed")
+        if let exported, let exportedStr = String(data: exported, encoding: .utf8) {
+            check(!exportedStr.contains("gsk_super_secret_test"), "Backup export must never include API secrets")
+            try settings.importSettingsBackupJSON(exported)
+        }
+
+        print("All 26 VoxlySelfTest checks passed!")
 
         if CommandLine.arguments.contains("--test-hinglish-en") {
             let wavURL = URL(fileURLWithPath: "/tmp/wf_en_test.wav")

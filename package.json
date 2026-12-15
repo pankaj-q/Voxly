@@ -1,14 +1,16 @@
 {
   "name": "voxly",
   "version": "1.0.4",
-  "description": "Native macOS voice-to-text menu bar app inspired by Wispr Flow (WhisperKit + Apple Speech + Hinglish)",
+  "description": "Native macOS & Windows voice-to-text assistant inspired by Wispr Flow (Local Whisper + System Speech + Hinglish)",
   "license": "MIT",
   "type": "module",
   "os": [
-    "darwin"
+    "darwin",
+    "win32"
   ],
   "cpu": [
-    "arm64"
+    "arm64",
+    "x64"
   ],
   "engines": {
     "node": ">=18.0.0"
@@ -19,15 +21,17 @@
   "files": [
     "bin/",
     "scripts/install_lib.mjs",
+    "scripts/manifest_crypto.mjs",
     "scripts/npm_postinstall.mjs",
-    "prebuilt/Voxly.app.tar.gz",
-    "prebuilt/manifest.json",
+    "scripts/zip_utils.mjs",
+    "prebuilt/",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "postinstall": "node ./scripts/npm_postinstall.mjs",
     "test:cli": "node --test ./tests/cli.test.mjs",
+    "test:spec": "node --test ./tests/spec.test.mjs",
     "package": "./scripts/package_npm.sh",
     "bump": "./scripts/bump_version.sh",
     "release:patch": "./scripts/deploy_npm.sh patch",
@@ -44,6 +48,7 @@
   },
   "keywords": [
     "macos",
+    "windows",
     "voice-to-text",
     "dictation",
     "whisper",

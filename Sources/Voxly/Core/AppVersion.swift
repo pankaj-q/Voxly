@@ -173,17 +173,17 @@ enum AppVersion {
             )
         }
 
-        let installedURL: URL = try await Task.detached(priority: .userInitiated) {
+        let stagedWorkDir = try await Task.detached(priority: .userInitiated) { () -> (workDir: URL, legacyTarExists: Bool, appTarURL: URL, manifest: ManifestPayload?) in
             let fm = FileManager.default
             let workDir = fm.temporaryDirectory.appendingPathComponent("voxly-update-\(UUID().uuidString)", isDirectory: true)
             try fm.createDirectory(at: workDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            defer { try? fm.removeItem(at: workDir) }
 
             let npmTgzURL = workDir.appendingPathComponent("pkg.tgz")
             try tgzData.write(to: npmTgzURL)
 
             let pkgList = try runTool("/usr/bin/tar", ["-tzf", npmTgzURL.path])
             guard isSafeTarListing(pkgList, allowedRootPrefix: "package") else {
+                try? fm.removeItem(at: workDir)
                 throw NSError(
                     domain: "Voxly.Updater",
                     code: -3,
@@ -194,32 +194,82 @@ enum AppVersion {
             _ = try runTool("/usr/bin/tar", ["-xzf", npmTgzURL.path, "-C", workDir.path])
 
             let prebuiltDir = workDir.appendingPathComponent("package/prebuilt", isDirectory: true)
-            let appTarURL = prebuiltDir.appendingPathComponent("Voxly.app.tar.gz")
             let manifestURL = prebuiltDir.appendingPathComponent("manifest.json")
+            let legacyTarURL = prebuiltDir.appendingPathComponent("Voxly.app.tar.gz")
+            let appTarURL = workDir.appendingPathComponent("Voxly-macos-arm64.tar.gz")
 
-            guard fm.fileExists(atPath: appTarURL.path) else {
+            var manifest: ManifestPayload?
+            if let manifestData = try? Data(contentsOf: manifestURL) {
+                manifest = try? JSONDecoder().decode(ManifestPayload.self, from: manifestData)
+            }
+
+            if fm.fileExists(atPath: legacyTarURL.path) {
+                if let expectedSha256 = manifest?.tarballSha256 ?? manifest?.artifacts?["darwin-arm64"]?.sha256 {
+                    let appTarData = try Data(contentsOf: legacyTarURL)
+                    let actualSha256 = SHA256.hash(data: appTarData)
+                        .map { String(format: "%02x", $0) }
+                        .joined()
+                    guard actualSha256.lowercased() == expectedSha256.lowercased() else {
+                        try? fm.removeItem(at: workDir)
+                        throw NSError(
+                            domain: "Voxly.Updater",
+                            code: -5,
+                            userInfo: [NSLocalizedDescriptionKey: "App bundle SHA-256 verification failed."]
+                        )
+                    }
+                }
+                try fm.copyItem(at: legacyTarURL, to: appTarURL)
+                return (workDir, true, appTarURL, manifest)
+            }
+            return (workDir, false, appTarURL, manifest)
+        }.value
+
+        if !stagedWorkDir.legacyTarExists {
+            guard let manifest = stagedWorkDir.manifest,
+                  verifySignedManifest(manifest, expectedVersion: info.version, expectedPackage: npmPackageName),
+                  let artifact = manifest.artifacts?["darwin-arm64"],
+                  let downloadURL = URL(string: artifact.url) else {
+                try? FileManager.default.removeItem(at: stagedWorkDir.workDir)
                 throw NSError(
                     domain: "Voxly.Updater",
                     code: -4,
-                    userInfo: [NSLocalizedDescriptionKey: "Update package did not contain Voxly.app."]
+                    userInfo: [NSLocalizedDescriptionKey: "Update manifest failed Ed25519 signature verification."]
                 )
             }
 
-            if let manifestData = try? Data(contentsOf: manifestURL),
-               let manifest = try? JSONDecoder().decode(ManifestPayload.self, from: manifestData),
-               let expectedSha256 = manifest.tarballSha256 {
-                let appTarData = try Data(contentsOf: appTarURL)
-                let actualSha256 = SHA256.hash(data: appTarData)
-                    .map { String(format: "%02x", $0) }
-                    .joined()
-                guard actualSha256.lowercased() == expectedSha256.lowercased() else {
-                    throw NSError(
-                        domain: "Voxly.Updater",
-                        code: -5,
-                        userInfo: [NSLocalizedDescriptionKey: "App bundle SHA-256 verification failed."]
-                    )
-                }
+            var req = URLRequest(url: downloadURL)
+            req.timeoutInterval = 60
+            let (downloadedData, dlResp) = try await URLSession.shared.data(for: req)
+            guard let dlHttp = dlResp as? HTTPURLResponse,
+                  (200..<300).contains(dlHttp.statusCode),
+                  downloadedData.count > 1024,
+                  downloadedData.count <= 50_000_000 else {
+                try? FileManager.default.removeItem(at: stagedWorkDir.workDir)
+                throw NSError(
+                    domain: "Voxly.Updater",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "Failed to download verified macOS binary."]
+                )
             }
+            let actualSha256 = SHA256.hash(data: downloadedData)
+                .map { String(format: "%02x", $0) }
+                .joined()
+            guard actualSha256.lowercased() == artifact.sha256.lowercased() else {
+                try? FileManager.default.removeItem(at: stagedWorkDir.workDir)
+                throw NSError(
+                    domain: "Voxly.Updater",
+                    code: -5,
+                    userInfo: [NSLocalizedDescriptionKey: "Downloaded macOS binary failed SHA-256 verification."]
+                )
+            }
+            try downloadedData.write(to: stagedWorkDir.appTarURL)
+        }
+
+        let workDir = stagedWorkDir.workDir
+        let appTarURL = stagedWorkDir.appTarURL
+        let installedURL: URL = try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            defer { try? fm.removeItem(at: workDir) }
 
             let appList = try runTool("/usr/bin/tar", ["-tzf", appTarURL.path])
             guard isSafeTarListing(appList, allowedRootPrefix: "Voxly.app") else {
@@ -281,8 +331,76 @@ enum AppVersion {
         }
     }
 
-    private struct ManifestPayload: Decodable {
+    static let trustedManifestPublicKeyBase64 = "EEPOHTjK9rjuNdNl9jo+Cu0O8I5ROEtYgK6ABEVGuWk="
+    static let trustedManifestKeyId = "voxly-ed25519-v1"
+
+    struct ManifestArtifact: Decodable, Sendable {
+        let filename: String
+        let url: String
+        let sha256: String
+        let size: Int
+    }
+
+    struct ManifestPayload: Decodable, Sendable {
+        let schemaVersion: Int?
+        let packageName: String?
+        let version: String?
+        let buildNumber: String?
         let tarballSha256: String?
+        let keyId: String?
+        let signature: String?
+        let artifacts: [String: ManifestArtifact]?
+    }
+
+    static func canonicalManifestMessage(_ manifest: ManifestPayload) -> Data? {
+        guard let pkg = manifest.packageName,
+              let version = manifest.version,
+              let build = manifest.buildNumber,
+              let keyId = manifest.keyId,
+              let artifacts = manifest.artifacts, !artifacts.isEmpty else {
+            return nil
+        }
+        var lines = [
+            "voxly-manifest-v2",
+            "package=\(pkg)",
+            "version=\(version)",
+            "build=\(build)",
+            "keyId=\(keyId)"
+        ]
+        for plat in artifacts.keys.sorted() {
+            guard let a = artifacts[plat] else { continue }
+            lines.append("artifact=\(plat)|\(a.filename)|\(a.url)|\(a.sha256.lowercased())|\(a.size)")
+        }
+        return (lines.joined(separator: "\n") + "\n").data(using: .utf8)
+    }
+
+    static func verifySignedManifest(
+        _ manifest: ManifestPayload,
+        expectedVersion: String,
+        expectedPackage: String = "voxly"
+    ) -> Bool {
+        guard manifest.schemaVersion == 2,
+              manifest.packageName == expectedPackage,
+              manifest.version == expectedVersion,
+              manifest.keyId == trustedManifestKeyId,
+              let sigB64 = manifest.signature,
+              let sigData = Data(base64Encoded: sigB64),
+              let rawPub = Data(base64Encoded: trustedManifestPublicKeyBase64),
+              let pubKey = try? Curve25519.Signing.PublicKey(rawRepresentation: rawPub),
+              let message = canonicalManifestMessage(manifest),
+              let artifacts = manifest.artifacts, !artifacts.isEmpty else {
+            return false
+        }
+
+        let pinnedPrefix = "https://github.com/pankaj-q/Voxly/releases/download/v\(expectedVersion)/"
+        for (_, item) in artifacts {
+            guard item.url.hasPrefix(pinnedPrefix),
+                  item.sha256.count == 64,
+                  item.size > 1024 else {
+                return false
+            }
+        }
+        return pubKey.isValidSignature(sigData, for: message)
     }
 
     private static func resolveWritableAppDestination() -> URL {

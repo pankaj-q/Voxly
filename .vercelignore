@@ -8,6 +8,8 @@
 .env.*
 .npmignore
 Sources/
+windows/
+shared/
 bin/
 dist/
 launch-video/

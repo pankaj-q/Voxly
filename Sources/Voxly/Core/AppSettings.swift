@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Security
 
 @MainActor
 @Observable
@@ -275,11 +276,66 @@ final class AppSettings {
         var cloudLLMAPIKey: String
     }
 
+    struct BackupPayload: Codable {
+        var schemaVersion: Int
+        var hotkeyPreset: String
+        var triggerMode: String
+        var languageCode: String
+        var cleanupMode: String
+        var removeFillerWords: Bool
+        var restoreClipboard: Bool
+        var autoEnterAfterPaste: Bool
+        var dictionaryEntries: [DictionaryEntry]
+    }
+
     private var secretsURL: URL { appSupportDir.appendingPathComponent("secrets.json") }
     private var dictionaryURL: URL { appSupportDir.appendingPathComponent("dictionary.json") }
     private var historyURL: URL { appSupportDir.appendingPathComponent("history.json") }
 
+    private static var shouldUseKeychain: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" &&
+        ProcessInfo.processInfo.environment["VOXLY_DISABLE_KEYCHAIN"] != "1"
+    }
+
+    func exportSettingsBackupJSON() -> Data? {
+        let payload = BackupPayload(
+            schemaVersion: 1,
+            hotkeyPreset: hotkeyPreset.rawValue,
+            triggerMode: triggerMode.rawValue,
+            languageCode: languageCode,
+            cleanupMode: cleanupMode.rawValue,
+            removeFillerWords: removeFillerWords,
+            restoreClipboard: restoreClipboard,
+            autoEnterAfterPaste: autoEnterAfterPaste,
+            dictionaryEntries: dictionaryEntries
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try? encoder.encode(payload)
+    }
+
+    func importSettingsBackupJSON(_ data: Data) throws {
+        let payload = try JSONDecoder().decode(BackupPayload.self, from: data)
+        if let preset = HotkeyPreset(rawValue: payload.hotkeyPreset) { hotkeyPreset = preset }
+        if let trig = RecordingTriggerMode(rawValue: payload.triggerMode) { triggerMode = trig }
+        if !payload.languageCode.isEmpty { languageCode = payload.languageCode }
+        if let cleanup = CleanupMode(rawValue: payload.cleanupMode) { cleanupMode = cleanup }
+        removeFillerWords = payload.removeFillerWords
+        restoreClipboard = payload.restoreClipboard
+        autoEnterAfterPaste = payload.autoEnterAfterPaste
+        dictionaryEntries = payload.dictionaryEntries
+    }
+
     private func loadSecrets() {
+        if Self.shouldUseKeychain,
+           let kcData = Self.readKeychainData(),
+           let payload = try? JSONDecoder().decode(SecretsPayload.self, from: kcData) {
+            groqAPIKey = payload.groqAPIKey
+            openAIAPIKey = payload.openAIAPIKey
+            cloudLLMAPIKey = payload.cloudLLMAPIKey
+            return
+        }
+
         guard let data = try? Data(contentsOf: secretsURL),
               let payload = try? JSONDecoder().decode(SecretsPayload.self, from: data) else {
             return
@@ -287,6 +343,12 @@ final class AppSettings {
         groqAPIKey = payload.groqAPIKey
         openAIAPIKey = payload.openAIAPIKey
         cloudLLMAPIKey = payload.cloudLLMAPIKey
+
+        // One-time migration from plaintext 0600 file into macOS Keychain when running inside .app
+        if Self.shouldUseKeychain && Self.writeKeychainData(data) {
+            try? Data(repeating: 0, count: data.count).write(to: secretsURL, options: .atomic)
+            try? FileManager.default.removeItem(at: secretsURL)
+        }
     }
 
     private func persistSecrets() {
@@ -295,7 +357,51 @@ final class AppSettings {
             openAIAPIKey: openAIAPIKey,
             cloudLLMAPIKey: cloudLLMAPIKey
         )
+        if Self.shouldUseKeychain, let data = try? JSONEncoder().encode(payload) {
+            if Self.writeKeychainData(data) {
+                try? FileManager.default.removeItem(at: secretsURL)
+                return
+            }
+        }
         persistJSON(payload, to: secretsURL, restrictive: true)
+    }
+
+    private static let keychainService = "com.pankaj.Voxly"
+    private static let keychainAccount = "api-secrets"
+
+    private static func readKeychainData() -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    @discardableResult
+    private static func writeKeychainData(_ data: Data) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var createQuery = query
+            createQuery[kSecValueData as String] = data
+            createQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            return SecItemAdd(createQuery as CFDictionary, nil) == errSecSuccess
+        }
+        return status == errSecSuccess
     }
 
     private func loadDictionary() {

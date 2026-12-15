@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import {
+  WINDOWS_EXE_NAME,
   findInstalledApp,
+  formatUnsupportedPlatformMessage,
   getRunningVoxlyPids,
+  getUserDataDir,
   installAppBundle,
+  isSupportedPlatform,
   readInstalledAppInfo,
   readPackageMetadata,
   stopRunningVoxly,
@@ -29,35 +33,50 @@ function getFlagValue(flag) {
 
 function printHelp() {
   console.log(`
-Voxly CLI v${pkg.version} — Native macOS Voice-to-Text (${pkg.name})
+Voxly CLI v${pkg.version} — Native macOS & Windows Voice-to-Text (${pkg.name})
 
 Usage:
   voxly [command] [options]
 
 Commands:
-  start              Ensure Voxly.app is installed/updated and launch it (default)
-  install            Install or update Voxly.app in /Applications (or ~/Applications)
+  start              Ensure Voxly is installed/updated and launch it (default)
+  install            Install or update Voxly into your local application directory
   stop               Quit running Voxly background app
   status             Show installed app path, version, and running PID
-  doctor             Check macOS compatibility, bundle signature, and permissions
+  doctor             Check OS compatibility, binary integrity, and permissions
   update             Update ${pkg.name} to the latest version via npm
-  uninstall          Stop Voxly and remove Voxly.app from Applications
+  uninstall          Stop Voxly and remove the installed app binary
 
 Options:
-  --dir <path>       Custom directory to install/inspect Voxly.app
-  --force            Re-extract bundle even if the same version is already installed
+  --dir <path>       Custom directory to install/inspect Voxly
+  --force            Re-extract binary even if the same version is already installed
   -v, --version      Show CLI package version
   -h, --help         Show this help
 `.trim());
 }
 
-function assertMacOS() {
-  if (process.platform !== "darwin") {
-    console.error(
-      `✗ Voxly requires macOS 15.0+ on Apple Silicon (M1/M2/M3/M4). Current OS: ${process.platform} (${process.arch}). Windows and Linux are not supported.`
-    );
+function assertSupportedPlatform() {
+  if (!isSupportedPlatform()) {
+    console.error(formatUnsupportedPlatformMessage());
     process.exit(1);
   }
+}
+
+function launchInstalledApp(installedPath) {
+  if (process.env.VOXLY_NO_LAUNCH === "1") {
+    return;
+  }
+  if (process.platform === "win32") {
+    const exePath = path.join(installedPath, WINDOWS_EXE_NAME);
+    const child = spawn(exePath, [], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+    });
+    child.unref();
+    return;
+  }
+  execFileSync("/usr/bin/open", [installedPath]);
 }
 
 if (hasFlag("-h") || hasFlag("--help") || command === "help") {
@@ -70,30 +89,32 @@ if (hasFlag("-v") || hasFlag("--version") || command === "version") {
   process.exit(0);
 }
 
-assertMacOS();
+assertSupportedPlatform();
 
 const targetDir = getFlagValue("--dir");
 const force = hasFlag("--force");
 
 switch (command) {
   case "start": {
-    const res = installAppBundle({ targetDir, force });
+    const res = await installAppBundle({ targetDir, force });
     if (!res.alreadyUpToDate) {
       console.log(
         `✓ ${res.updated ? "Updated" : "Installed"} Voxly v${res.version} → ${res.installedPath}`
       );
     }
-    if (process.env.VOXLY_NO_LAUNCH !== "1") {
-      execFileSync("/usr/bin/open", [res.installedPath]);
-    }
+    launchInstalledApp(res.installedPath);
     console.log(`✓ Voxly v${res.version} launched from ${res.installedPath}`);
-    console.log("  Look for the waveform icon in your macOS menu bar.");
+    console.log(
+      process.platform === "win32"
+        ? "  Look for the Voxly icon in your Windows system tray."
+        : "  Look for the waveform icon in your macOS menu bar."
+    );
     await trackCliEvent("cli_started", { updated: Boolean(res.updated) });
     break;
   }
 
   case "install": {
-    const res = installAppBundle({ targetDir, force });
+    const res = await installAppBundle({ targetDir, force });
     console.log(
       `✓ Voxly v${res.version} ready at ${res.installedPath}${res.alreadyUpToDate ? " (already up to date)" : ""}`
     );
@@ -115,10 +136,11 @@ switch (command) {
     const info = readInstalledAppInfo(appPath);
     const pids = getRunningVoxlyPids();
     console.log(`CLI package : ${pkg.name}@${pkg.version}`);
-    console.log(`App bundle  : ${appPath || "Not installed (run 'voxly install')"}`);
+    console.log(`Platform    : ${process.platform} (${process.arch})`);
+    console.log(`App path    : ${appPath || "Not installed (run 'voxly install')"}`);
     if (info) {
       console.log(`App version : v${info.shortVersion} (build ${info.bundleVersion})`);
-      console.log(`Bundle ID   : ${info.bundleId}`);
+      console.log(`App ID      : ${info.bundleId}`);
     }
     console.log(
       `Running     : ${pids.length > 0 ? `Yes (PID ${pids.join(", ")})` : "No"}`
@@ -127,18 +149,44 @@ switch (command) {
   }
 
   case "doctor": {
+    const appPath = findInstalledApp(targetDir);
+    const info = readInstalledAppInfo(appPath);
+    const signedOk = appPath ? verifyBundleSignature(appPath) : false;
+
+    if (process.platform === "win32") {
+      const release = os.release();
+      const buildNum = parseInt(release.split(".")[2] || "0", 10);
+      const osOk = buildNum >= 19041; // Windows 10 2004+ / Windows 11
+      const archOk = process.arch === "x64" || process.arch === "arm64";
+
+      console.log("Voxly Environment Check (Windows)");
+      console.log("---------------------------------");
+      console.log(`${osOk ? "✓" : "!"} Windows build     : ${release} (Windows 10/11 recommended)`);
+      console.log(`${archOk ? "✓" : "✗"} CPU architecture  : ${process.arch}`);
+      console.log(`${appPath ? "✓" : "✗"} Installed app     : ${appPath || "Missing"}`);
+      if (info) {
+        console.log(`✓ App version       : v${info.shortVersion} (build ${info.bundleVersion})`);
+      }
+      console.log(`${signedOk ? "✓" : "✗"} Binary present    : ${signedOk ? "Ready" : "Missing"}`);
+      console.log("");
+      console.log("First-run Windows checklist:");
+      console.log("  1. Microphone privacy — enable desktop app mic access in Settings → Privacy & security → Microphone");
+      console.log("  2. WebView2 Runtime   — preinstalled on Windows 11 & modern Windows 10");
+      if (!archOk || !appPath || !signedOk) {
+        process.exitCode = 1;
+      }
+      break;
+    }
+
     const osVersion = execFileSync("/usr/bin/sw_vers", ["-productVersion"], {
       encoding: "utf8",
     }).trim();
     const major = parseInt(osVersion.split(".")[0], 10) || 0;
     const archOk = process.arch === "arm64";
     const osOk = major >= 15;
-    const appPath = findInstalledApp(targetDir);
-    const info = readInstalledAppInfo(appPath);
-    const signedOk = appPath ? verifyBundleSignature(appPath) : false;
 
-    console.log("Voxly Environment Check");
-    console.log("-----------------------");
+    console.log("Voxly Environment Check (macOS)");
+    console.log("-------------------------------");
     console.log(`${osOk ? "✓" : "✗"} macOS version     : ${osVersion} (requires 15.0+)`);
     console.log(`${archOk ? "✓" : "!"} CPU architecture  : ${process.arch} (Apple Silicon arm64 recommended)`);
     console.log(`${appPath ? "✓" : "✗"} Installed app     : ${appPath || "Missing"}`);
@@ -172,10 +220,10 @@ switch (command) {
       await trackCliEvent("cli_uninstalled");
       console.log(`✓ Removed ${removed}`);
       console.log(
-        `  Note: Downloaded Whisper models remain in ${path.join(os.homedir(), "Library/Application Support/Voxly")} until deleted manually.`
+        `  Note: Downloaded Whisper models remain in ${getUserDataDir()} until deleted manually.`
       );
     } else {
-      console.log("Voxly.app was not found in Applications.");
+      console.log("Voxly was not found in the local installation folder.");
     }
     break;
   }

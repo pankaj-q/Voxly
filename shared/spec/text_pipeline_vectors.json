@@ -1,0 +1,66 @@
+{
+  "ruleCleanup": [
+    {
+      "input": "um, I I think we should , uh , ship this today .",
+      "removeFillers": true,
+      "expected": "I think we should, ship this today."
+    },
+    {
+      "input": "bring an umbrella ahead of the storm",
+      "removeFillers": true,
+      "expected": "Bring an umbrella ahead of the storm"
+    },
+    {
+      "input": "first point new line second point new paragraph closing note",
+      "removeFillers": true,
+      "expected": "First point\nSecond point\n\nClosing note"
+    },
+    {
+      "input": "send email to bob scratch that send email to alice",
+      "removeFillers": true,
+      "expected": "Send email to alice"
+    }
+  ],
+  "hinglishTransliteration": [
+    {
+      "input": "भाई अभी ये ChatGPT prompt सही कर दो",
+      "expected": "bhai abhi ye ChatGPT prompt sahi kar do"
+    },
+    {
+      "input": "मैं आज काम करना चाहता हूँ।",
+      "expected": "main aaj kaam karna chahta hoon."
+    },
+    {
+      "input": "भाई प्लीज चैटजीपीटी कोड फिक्स कर दो",
+      "expected": "bhai please ChatGPT code fix kar do"
+    },
+    {
+      "input": "डोमेन और सबडोमेन होस्टिंग का आसान तरीका",
+      "expected": "domain aur subdomain hosting ka aasan tareeka"
+    }
+  ],
+  "fidelityGuard": [
+    {
+      "original": "List all type of skills to animate a website or resume",
+      "candidate": "Skills to animate a website include:\n1. HTML/CSS\n2. JavaScript",
+      "accepted": false
+    },
+    {
+      "original": "And one more thing keep the folder structure clean",
+      "candidate": "Keep the folder clean",
+      "accepted": false
+    },
+    {
+      "original": "and one more thing keep the folder structure clean",
+      "candidate": "And one more thing, keep the folder structure clean.",
+      "accepted": true
+    }
+  ],
+  "urlSecurity": [
+    { "url": "https://api.groq.com/openai/v1/chat/completions", "allowed": true },
+    { "url": "http://localhost:11434/v1/chat/completions", "allowed": true },
+    { "url": "http://127.0.0.1:8080/v1/chat/completions", "allowed": true },
+    { "url": "http://example.com/v1/chat/completions", "allowed": false },
+    { "url": "file:///etc/passwd", "allowed": false }
+  ]
+}
