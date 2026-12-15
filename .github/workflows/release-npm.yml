@@ -42,7 +42,7 @@ jobs:
           COPYFILE_DISABLE=1 /usr/bin/tar -czf dist/Voxly-macos-arm64.tar.gz -C dist Voxly.app
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: asset-macos-arm64
           path: dist/Voxly-macos-arm64.tar.gz
@@ -99,7 +99,7 @@ jobs:
           python -c "import zipfile; z=zipfile.ZipFile('dist/${{ matrix.zip_name }}', 'w', zipfile.ZIP_DEFLATED); z.write('dist/Voxly/Voxly.exe', 'Voxly/Voxly.exe'); z.close()"
 
       - name: Upload Windows artifact (${{ matrix.arch }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: asset-windows-${{ matrix.arch }}
           path: dist/${{ matrix.zip_name }}
