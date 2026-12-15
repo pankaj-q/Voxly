@@ -1,7 +1,9 @@
 use crate::dsp::{find_best_split_index, TARGET_SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream, StreamConfig};
-use std::sync::{Arc, Mutex};
+use cpal::{SampleFormat, StreamConfig};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 struct SharedBuffer {
@@ -28,9 +30,14 @@ pub struct CaptureResult {
     pub duration_seconds: f64,
 }
 
+struct CaptureThread {
+    stop_flag: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
 pub struct AudioCapture {
     shared: Arc<Mutex<SharedBuffer>>,
-    stream: Option<Stream>,
+    capture_thread: Option<CaptureThread>,
     started_at: Option<Instant>,
 }
 
@@ -44,7 +51,7 @@ impl AudioCapture {
     pub fn new() -> Self {
         Self {
             shared: Arc::new(Mutex::new(SharedBuffer::default())),
-            stream: None,
+            capture_thread: None,
             started_at: None,
         }
     }
@@ -67,25 +74,6 @@ impl AudioCapture {
     pub fn start(&mut self, device_name: &str) -> Result<(), String> {
         self.stop_stream_only();
 
-        let host = cpal::default_host();
-        let device = if device_name == "default" || device_name.is_empty() {
-            host.default_input_device()
-        } else {
-            host.input_devices()
-                .ok()
-                .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(device_name)))
-                .or_else(|| host.default_input_device())
-        }
-        .ok_or_else(|| "No active microphone device found.".to_string())?;
-
-        let supported = device
-            .default_input_config()
-            .map_err(|e| format!("Failed to read microphone config: {}", e))?;
-        let in_rate = supported.sample_rate().0 as usize;
-        let channels = supported.channels() as usize;
-        let sample_format = supported.sample_format();
-        let config: StreamConfig = supported.into();
-
         {
             let mut guard = self.shared.lock().map_err(|_| "Audio lock poisoned")?;
             guard.samples.clear();
@@ -94,74 +82,148 @@ impl AudioCapture {
             guard.five_bands = [0.12; 5];
         }
 
+        let dev_name = device_name.to_string();
         let shared = Arc::clone(&self.shared);
-        let push_mono = move |mono: &[f32]| {
-            let resampled = resample_linear(mono, in_rate, TARGET_SAMPLE_RATE);
-            if resampled.is_empty() {
-                return;
-            }
-            let level = resampled
-                .iter()
-                .fold(0.0f32, |m, &s| m.max(s.abs()))
-                .clamp(0.08, 1.0);
-            if let Ok(mut guard) = shared.lock() {
-                if guard.is_capturing {
-                    guard.samples.extend_from_slice(&resampled);
-                    for (i, b) in guard.five_bands.iter_mut().enumerate() {
-                        let weight = match i {
-                            2 => 1.0,
-                            1 | 3 => 0.85,
-                            _ => 0.65,
-                        };
-                        *b = (*b * 0.45 + (level * weight) * 0.55).clamp(0.10, 1.0);
-                    }
-                }
-            }
-        };
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop_flag);
+        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
 
-        let stream = match sample_format {
-            SampleFormat::F32 => device.build_input_stream(
-                &config,
-                move |data: &[f32], _| {
-                    let mono = downmix_to_mono_f32(data, channels);
-                    push_mono(&mono);
-                },
-                |_| {},
-                None,
-            ),
-            SampleFormat::I16 => device.build_input_stream(
-                &config,
-                move |data: &[i16], _| {
-                    let floats: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                    let mono = downmix_to_mono_f32(&floats, channels);
-                    push_mono(&mono);
-                },
-                |_| {},
-                None,
-            ),
-            SampleFormat::U16 => device.build_input_stream(
-                &config,
-                move |data: &[u16], _| {
-                    let floats: Vec<f32> = data
+        let join = std::thread::Builder::new()
+            .name("voxly-audio-capture".to_string())
+            .spawn(move || {
+                let host = cpal::default_host();
+                let device = if dev_name == "default" || dev_name.is_empty() {
+                    host.default_input_device()
+                } else {
+                    host.input_devices()
+                        .ok()
+                        .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(dev_name.as_str())))
+                        .or_else(|| host.default_input_device())
+                };
+                let Some(device) = device else {
+                    let _ = init_tx.send(Err("No active microphone device found.".to_string()));
+                    return;
+                };
+
+                let supported = match device.default_input_config() {
+                    Ok(cfg) => cfg,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(format!("Failed to read microphone config: {}", e)));
+                        return;
+                    }
+                };
+                let in_rate = supported.sample_rate().0 as usize;
+                let channels = supported.channels() as usize;
+                let sample_format = supported.sample_format();
+                let config: StreamConfig = supported.into();
+
+                let shared_cb = Arc::clone(&shared);
+                let push_mono = move |mono: &[f32]| {
+                    let resampled = resample_linear(mono, in_rate, TARGET_SAMPLE_RATE);
+                    if resampled.is_empty() {
+                        return;
+                    }
+                    let level = resampled
                         .iter()
-                        .map(|&s| (s as f32 / 32768.0) - 1.0)
-                        .collect();
-                    let mono = downmix_to_mono_f32(&floats, channels);
-                    push_mono(&mono);
-                },
-                |_| {},
-                None,
-            ),
-            other => {
-                return Err(format!("Unsupported microphone format: {:?}", other));
+                        .fold(0.0f32, |m, &s| m.max(s.abs()))
+                        .clamp(0.08, 1.0);
+                    if let Ok(mut guard) = shared_cb.lock() {
+                        if guard.is_capturing {
+                            guard.samples.extend_from_slice(&resampled);
+                            for (i, b) in guard.five_bands.iter_mut().enumerate() {
+                                let weight = match i {
+                                    2 => 1.0,
+                                    1 | 3 => 0.85,
+                                    _ => 0.65,
+                                };
+                                *b = (*b * 0.45 + (level * weight) * 0.55).clamp(0.10, 1.0);
+                            }
+                        }
+                    }
+                };
+
+                let stream_res = match sample_format {
+                    SampleFormat::F32 => device.build_input_stream(
+                        &config,
+                        move |data: &[f32], _| {
+                            let mono = downmix_to_mono_f32(data, channels);
+                            push_mono(&mono);
+                        },
+                        |_| {},
+                        None,
+                    ),
+                    SampleFormat::I16 => device.build_input_stream(
+                        &config,
+                        move |data: &[i16], _| {
+                            let floats: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
+                            let mono = downmix_to_mono_f32(&floats, channels);
+                            push_mono(&mono);
+                        },
+                        |_| {},
+                        None,
+                    ),
+                    SampleFormat::U16 => device.build_input_stream(
+                        &config,
+                        move |data: &[u16], _| {
+                            let floats: Vec<f32> = data
+                                .iter()
+                                .map(|&s| (s as f32 / 32768.0) - 1.0)
+                                .collect();
+                            let mono = downmix_to_mono_f32(&floats, channels);
+                            push_mono(&mono);
+                        },
+                        |_| {},
+                        None,
+                    ),
+                    other => {
+                        let _ = init_tx.send(Err(format!("Unsupported microphone format: {:?}", other)));
+                        return;
+                    }
+                };
+
+                let stream = match stream_res {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(format!("Microphone capture error: {}", e)));
+                        return;
+                    }
+                };
+
+                if let Err(e) = stream.play() {
+                    let _ = init_tx.send(Err(format!("Audio stream play failed: {}", e)));
+                    return;
+                }
+
+                let _ = init_tx.send(Ok(()));
+                while !thread_stop.load(Ordering::Acquire) {
+                    std::thread::park_timeout(std::time::Duration::from_millis(250));
+                }
+                drop(stream);
+            })
+            .map_err(|e| format!("Failed to spawn audio thread: {}", e))?;
+
+        match init_rx.recv() {
+            Ok(Ok(())) => {
+                self.capture_thread = Some(CaptureThread {
+                    stop_flag,
+                    join: Some(join),
+                });
+                self.started_at = Some(Instant::now());
+                Ok(())
+            }
+            Ok(Err(err)) => {
+                stop_flag.store(true, Ordering::Release);
+                join.thread().unpark();
+                let _ = join.join();
+                Err(err)
+            }
+            Err(_) => {
+                stop_flag.store(true, Ordering::Release);
+                join.thread().unpark();
+                let _ = join.join();
+                Err("Audio thread terminated unexpectedly".to_string())
             }
         }
-        .map_err(|e| format!("Microphone capture error: {}", e))?;
-
-        stream.play().map_err(|e| format!("Audio stream play failed: {}", e))?;
-        self.stream = Some(stream);
-        self.started_at = Some(Instant::now());
-        Ok(())
     }
 
     pub fn five_band_levels(&self) -> [f32; 5] {
@@ -236,7 +298,19 @@ impl AudioCapture {
     }
 
     fn stop_stream_only(&mut self) {
-        self.stream.take();
+        if let Some(mut handle) = self.capture_thread.take() {
+            handle.stop_flag.store(true, Ordering::Release);
+            if let Some(join) = handle.join.take() {
+                join.thread().unpark();
+                let _ = join.join();
+            }
+        }
+    }
+}
+
+impl Drop for AudioCapture {
+    fn drop(&mut self) {
+        self.stop_stream_only();
     }
 }
 
