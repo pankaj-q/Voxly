@@ -19,7 +19,7 @@
           <span></span><span></span><span></span><span></span><span></span>
         </span>
         <span>Voxly</span>
-        <span class="version-pill" data-latest-version>v1.0.4</span>
+        <span class="version-pill" data-latest-version>v1.1.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Main navigation">
@@ -60,7 +60,7 @@
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
-            <span data-download-label>Download for Mac (v1.0.4)</span>
+            <span data-download-label>Download for Mac (v1.1.0)</span>
           </a>
 
           <div class="cmd-box" role="region" aria-label="Install via npm">
@@ -147,7 +147,7 @@
                   </div>
                   <span id="demo-hud-state">Listening…</span>
                 </div>
-                <span>Hold <kbd>Right ⌘</kbd> to dictate · Press <kbd>Return</kbd> yourself</span>
+                <span>Hold <kbd>Right ⌘</kbd> / <kbd>Right Alt</kbd> to dictate · Press <kbd>Enter</kbd> yourself</span>
               </div>
             </div>
           </div>
@@ -160,8 +160,8 @@
         <div class="facts-grid" data-reveal>
           <div class="fact-cell">
             <span class="fact-kicker">Footprint</span>
-            <div class="fact-number">3.7 MB</div>
-            <p class="fact-desc">Compact npm download expanding to a <strong>9.8 MB</strong> native Swift app — zero Electron overhead.</p>
+            <div class="fact-number">3.8–5 MB</div>
+            <p class="fact-desc">Native Swift on macOS (<strong>3.8 MB</strong>) and Rust + Win32 on Windows (<strong>4.7–5.0 MB</strong>) — zero Electron bloat.</p>
           </div>
 
           <div class="fact-cell">
@@ -172,8 +172,8 @@
 
           <div class="fact-cell">
             <span class="fact-kicker">Engines</span>
-            <div class="fact-number">4 Backends</div>
-            <p class="fact-desc">Local CoreML WhisperKit (Tiny.en to Large v3 Turbo), Apple Speech, Groq, or OpenAI.</p>
+            <div class="fact-number">5+ Modes</div>
+            <p class="fact-desc">WhisperKit CoreML, Apple Speech, Windows Speech, Local Whisper, Groq, or OpenAI.</p>
           </div>
 
           <div class="fact-cell">
@@ -190,7 +190,7 @@
         <div class="section-header" data-reveal>
           <div class="section-label">Inside the App</div>
           <h2>Designed to stay <em class="hl-mark">out of your way</em> until you speak.</h2>
-          <p>Voxly lives quietly in your macOS menu bar with a clean SwiftUI dashboard for models, transcripts, dictionary snippets, and hotkeys — while the floating 5-bar waveform HUD tracks your voice right at your cursor.</p>
+          <p>Voxly lives quietly in your macOS menu bar or Windows system tray with a clean dashboard for models, transcripts, dictionary snippets, and hotkeys — while the floating 5-bar waveform HUD tracks your voice right at your cursor.</p>
         </div>
 
         <div class="app-showcase-frame" data-reveal>
@@ -199,22 +199,22 @@
             src="./voxly-app-preview.png"
             width="2160"
             height="1340"
-            alt="Voxly native macOS application window showing Sidebar navigation, Home dashboard stats, Recent Transcripts list, and the Floating 5-bar waveform HUD pill"
+            alt="Voxly native desktop application window showing Sidebar navigation, Home dashboard stats, Recent Transcripts list, and the Floating 5-bar waveform HUD pill"
           />
         </div>
 
         <div class="showcase-captions" data-reveal>
           <div class="caption-pill">
-            <strong>Menu Bar Dashboard</strong>
-            <span>Check cached local CoreML models, search recent transcripts with 1-click Copy, and install npm updates from the sidebar.</span>
+            <strong>Menu Bar &amp; Tray Dashboard</strong>
+            <span>Manage models, search recent transcripts with 1-click Copy, and install Ed25519-verified updates from the sidebar.</span>
           </div>
           <div class="caption-pill">
             <strong>Floating 5-Bar HUD</strong>
-            <span>Appears cleanly while holding <kbd>Fn</kbd>, <kbd>Right ⌥</kbd>, or <kbd>Right ⌘</kbd> — or choose Glowing Orb or Pulse Bar styles.</span>
+            <span>Appears cleanly while holding <kbd>Fn</kbd> / <kbd>Right ⌥</kbd> (Mac) or <kbd>Right Alt</kbd> / <kbd>Ctrl+Space</kbd> (Windows) — or switch HUD styles.</span>
           </div>
           <div class="caption-pill">
             <strong>Clipboard-Safe Paste</strong>
-            <span>Inserts formatted text into Claude, Cursor, Terminal, or Notes and restores your previous clipboard automatically.</span>
+            <span>Inserts formatted text into Claude, Cursor, Terminal, PowerShell, or Notes and restores your clipboard automatically.</span>
           </div>
         </div>
       </div>
@@ -224,21 +224,21 @@
       <div class="container">
         <div class="section-header" data-reveal>
           <div class="section-label">Architecture</div>
-          <h2>Built like a <span class="hl-underline">native Mac tool</span>, not a browser wrapper.</h2>
-          <p>Compiled directly in Swift 6 for Apple Silicon with local Metal/CoreML GPU inference, studio audio filtering, and clean cursor insertion.</p>
+          <h2>Built like a <span class="hl-underline">native OS tool</span>, not a browser wrapper.</h2>
+          <p>Compiled natively in Swift 6 for Apple Silicon (macOS) and Rust + Win32 for Windows x64 &amp; ARM64 — with studio audio filtering, OS-encrypted keys, and clean cursor insertion.</p>
         </div>
 
         <div class="feature-grid" data-reveal>
           <div class="feature-cell">
             <div class="feature-index">01</div>
             <h3>Global Hotkeys Without Friction</h3>
-            <p>Trigger from anywhere with <kbd>Fn</kbd>, <kbd>Right ⌥</kbd>, <kbd>Right ⌘</kbd>, <kbd>⌥Space</kbd>, or <kbd>⌃Space</kbd>. Hold to talk or double-tap to lock hands-free.</p>
+            <p>Trigger anywhere with <kbd>Fn</kbd> / <kbd>Right ⌥</kbd> / <kbd>Right ⌘</kbd> (Mac) or <kbd>Right Alt</kbd> / <kbd>Right Ctrl</kbd> / <kbd>F9</kbd> (Windows). Hold or double-tap to lock.</p>
           </div>
 
           <div class="feature-cell">
             <div class="feature-index">02</div>
-            <h3>Private On-Device WhisperKit</h3>
-            <p>Runs CoreML models on Apple Silicon GPU/CPU — from compact 75 MB Tiny.en up to the official 4-layer Large v3 Turbo.</p>
+            <h3>Private Local &amp; Cloud Engines</h3>
+            <p>Run WhisperKit CoreML on Apple Silicon or Local Whisper on Windows — alongside Apple Speech, Windows Speech, Groq, and OpenAI.</p>
           </div>
 
           <div class="feature-cell">

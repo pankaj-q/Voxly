@@ -19,7 +19,7 @@
           <span></span><span></span><span></span><span></span><span></span>
         </span>
         <span>Voxly</span>
-        <span class="version-pill" data-latest-version>v1.0.4</span>
+        <span class="version-pill" data-latest-version>v1.1.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Documentation navigation">
@@ -202,14 +202,14 @@ voxly</code></pre>
 
       <section id="cli">
         <h2>CLI Commands &amp; Updating</h2>
-        <p>Use the <code>voxly</code> command from Terminal:</p>
-        <pre><code>voxly              # Ensure Voxly.app is installed/updated and launch it
-voxly install      # Extract Voxly.app into /Applications (or ~/Applications)
-voxly status       # Show installed bundle path, version, build, and PID
-voxly doctor       # Check macOS version, arm64 arch, signature, and permissions
+        <p>Use the <code>voxly</code> command from Terminal (macOS) or PowerShell (Windows):</p>
+        <pre><code>voxly              # Ensure Voxly is installed/verified and launch it
+voxly install      # Install into Applications (Mac) or %LOCALAPPDATA%\Voxly (Win)
+voxly status       # Show path, version, platform target, and running PID
+voxly doctor       # Check OS, arch, Ed25519 manifest, and permissions
 voxly update       # Upgrade to the latest published npm release
 voxly stop         # Quit the running background app
-voxly uninstall    # Stop Voxly and remove Voxly.app from Applications</code></pre>
+voxly uninstall    # Stop Voxly and remove installed app files</code></pre>
         <p>Inside the app, click <strong>Check Updates</strong>. If a newer release exists on npm, an <strong>Update</strong> button appears right beside it to download the pinned release asset, verify its <strong>Ed25519 manifest signature</strong> and <strong>SHA-256</strong> checksum, swap the app, and relaunch automatically.</p>
       </section>
 
