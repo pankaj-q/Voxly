@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/voxly-core",
+    "crates/voxly-audio",
+    "crates/voxly-win32",
+    "app",
+]
+
+[workspace.package]
+version = "1.0.5"
+edition = "2021"
+license = "MIT"
+authors = ["Pankaj"]
+repository = "https://github.com/pankaj-q/Voxly"

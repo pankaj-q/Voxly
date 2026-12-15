@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voxly — Voice Flow</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div>
+          <div class="brand-name">Voxly</div>
+          <div class="brand-sub" id="versionBadge">v1.0.4</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Primary Navigation">
+        <button class="nav-btn active" data-tab="home">Home</button>
+        <button class="nav-btn" data-tab="engine">Engine &amp; Models</button>
+        <button class="nav-btn" data-tab="dictionary">Dictionary</button>
+        <button class="nav-btn" data-tab="shortcuts">Shortcuts &amp; Audio</button>
+        <button class="nav-btn" data-tab="updates">Updates &amp; Security</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="statusPill">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">Idle</span>
+        </div>
+        <button class="btn btn-primary btn-full" id="toggleRecordBtn">Start Dictation</button>
+      </div>
+    </aside>
+
+    <main class="content">
+      <div id="errorBanner" class="banner banner-error hidden"></div>
+      <div id="toastBanner" class="banner banner-ok hidden"></div>
+
+      <section class="tab-panel active" id="tab-home">
+        <header class="page-head">
+          <div>
+            <h1>Home</h1>
+            <p class="muted">Hold your global shortcut anywhere on Windows, speak naturally, and release to paste cleanly at your cursor.</p>
+          </div>
+          <div class="stats-row">
+            <div class="stat-card">
+              <div class="stat-val" id="statWords">0</div>
+              <div class="stat-lbl">Words Dictated</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-val" id="statMinutes">0.0</div>
+              <div class="stat-lbl">Minutes Saved</div>
+            </div>
+          </div>
+        </header>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Quick Controls</h2>
+            <span class="badge" id="activeHotkeyBadge">Right Alt · Hold &amp; Double-Tap</span>
+          </div>
+          <div class="grid-3">
+            <label class="toggle-row">
+              <input type="checkbox" id="homeRemoveFillers" />
+              <span>Remove filler words</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="homeAutoEnter" />
+              <span>Press Enter after paste</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="homeRestoreClipboard" />
+              <span>Restore clipboard after paste</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Recent Transcripts</h2>
+            <button class="btn btn-ghost btn-sm" id="clearHistoryBtn">Clear History</button>
+          </div>
+          <div id="historyList" class="history-list">
+            <p class="muted">No transcripts yet. Press your dictation shortcut to try it out.</p>
+          </div>
+        </section>
+      </section>
+
+      <section class="tab-panel" id="tab-engine">
+        <header class="page-head">
+          <div>
+            <h1>Engine &amp; Models</h1>
+            <p class="muted">Choose speech recognition, Hinglish/Hindi mode, cleanup pipeline, and DPAPI-protected API keys.</p>
+          </div>
+          <button class="btn btn-primary" id="saveEngineBtn">Save Settings</button>
+        </header>
+
+        <section class="card">
+          <h2>Speech Recognition &amp; Language</h2>
+          <div class="form-grid">
+            <div class="field">
+              <label for="backendSelect">Transcription Backend</label>
+              <select id="backendSelect">
+                <option value="groq">Groq Whisper Large-v3-Turbo (Fast Cloud)</option>
+                <option value="openAI">OpenAI Whisper (whisper-1)</option>
+                <option value="windowsSpeech">Windows Speech / Local Fallback</option>
+                <option value="localWhisper">Local Whisper CLI (Offline)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="languageSelect">Spoken Language</label>
+              <select id="languageSelect">
+                <option value="en">English (en)</option>
+                <option value="hi-Latn">Hinglish (Hindi + English -&gt; Roman)</option>
+                <option value="hi">Hindi (hi)</option>
+                <option value="auto">Auto Detect</option>
+                <option value="es">Spanish (es)</option>
+                <option value="fr">French (fr)</option>
+                <option value="de">German (de)</option>
+                <option value="ja">Japanese (ja)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cleanupSelect">Text Cleanup Mode</label>
+              <select id="cleanupSelect">
+                <option value="rulesOnly">Smart Rules + Dictionary (Instant)</option>
+                <option value="cloudLLM">Cloud LLM Polish (Groq / Custom OpenAI)</option>
+                <option value="off">Raw Transcript (Off)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="micSelect">Microphone Input</label>
+              <select id="micSelect">
+                <option value="default">System Default Microphone</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>API Credentials (Windows DPAPI Encrypted)</h2>
+              <p class="muted">Stored with Windows <code>CryptProtectData</code> scoped to your Windows user profile.</p>
+            </div>
+            <button class="btn btn-secondary" id="saveSecretsBtn">Save API Keys</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="groqKeyInput">Groq API Key <span class="key-status" id="groqKeyStatus">Not set</span></label>
+              <input type="password" id="groqKeyInput" placeholder="gsk_... (leave blank to keep existing)" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="openAiKeyInput">OpenAI API Key <span class="key-status" id="openAiKeyStatus">Not set</span></label>
+              <input type="password" id="openAiKeyInput" placeholder="sk-... (leave blank to keep existing)" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="cloudLlmKeyInput">Cloud LLM Polish Key <span class="key-status" id="cloudLlmKeyStatus">Not set</span></label>
+              <input type="password" id="cloudLlmKeyInput" placeholder="Optional separate LLM key" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="cloudLlmModelInput">Cloud LLM Model</label>
+              <input type="text" id="cloudLlmModelInput" placeholder="llama-3.3-70b-versatile" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="cloudLlmUrlInput">Cloud LLM Base URL</label>
+            <input type="url" id="cloudLlmUrlInput" placeholder="https://api.groq.com/openai/v1/chat/completions" />
+          </div>
+        </section>
+      </section>
+
+      <section class="tab-panel" id="tab-dictionary">
+        <header class="page-head">
+          <div>
+            <h1>Dictionary &amp; Snippets</h1>
+            <p class="muted">Custom word spellings, Hinglish expansions, and quick voice snippets.</p>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-secondary" id="exportBackupBtn">Export JSON</button>
+            <label class="btn btn-secondary file-label">
+              Import JSON
+              <input type="file" id="importBackupInput" accept="application/json,.json" hidden />
+            </label>
+          </div>
+        </header>
+
+        <section class="card">
+          <h2>Add Replacement or Snippet</h2>
+          <div class="inline-form">
+            <input type="text" id="dictSpokenInput" placeholder="Spoken phrase (e.g. voxly)" />
+            <input type="text" id="dictReplaceInput" placeholder="Replacement (e.g. Voxly)" />
+            <label class="toggle-row compact">
+              <input type="checkbox" id="dictIsSnippet" />
+              <span>Snippet</span>
+            </label>
+            <button class="btn btn-primary" id="addDictBtn">Add</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Saved Entries</h2>
+          <div id="dictionaryList" class="dict-list"></div>
+        </section>
+      </section>
+
+      <section class="tab-panel" id="tab-shortcuts">
+        <header class="page-head">
+          <div>
+            <h1>Shortcuts &amp; Audio</h1>
+            <p class="muted">Global low-latency Win32 keyboard hook, floating HUD style, and Kenney UI sounds.</p>
+          </div>
+          <button class="btn btn-primary" id="saveShortcutsBtn">Save Shortcuts &amp; Audio</button>
+        </header>
+
+        <section class="card">
+          <h2>Global Dictation Trigger</h2>
+          <div class="form-grid">
+            <div class="field">
+              <label for="hotkeyPresetSelect">Shortcut Key</label>
+              <select id="hotkeyPresetSelect">
+                <option value="rightAlt">Right Alt (Recommended)</option>
+                <option value="rightCtrl">Right Ctrl</option>
+                <option value="ctrlSpace">Ctrl + Space</option>
+                <option value="altSpace">Alt + Space</option>
+                <option value="f9">F9 Function Key</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="triggerModeSelect">Activation Mode</label>
+              <select id="triggerModeSelect">
+                <option value="holdAndDoubleTap">Hold OR Double-Tap Lock</option>
+                <option value="holdOnly">Push-to-Talk (Hold Only)</option>
+                <option value="toggleTap">Tap Once to Start / Stop</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="indicatorStyleSelect">Floating HUD Style</label>
+              <select id="indicatorStyleSelect">
+                <option value="waveform5">Animated Waveform</option>
+                <option value="glowingOrb">Glowing Pulse Pill</option>
+                <option value="pulseBar">Minimal Pulse Bar</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Audio Feedback (Kenney SFX)</h2>
+          <div class="grid-2 mb-12">
+            <label class="toggle-row">
+              <input type="checkbox" id="playSoundCues" />
+              <span>Play start &amp; stop recording cues</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="uiSoundEffectsEnabled" />
+              <span>Play dashboard UI click &amp; save sounds</span>
+            </label>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="startSoundSelect">Recording Start Cue</label>
+              <div class="input-with-btn">
+                <select id="startSoundSelect"></select>
+                <button class="btn btn-ghost btn-sm" id="previewStartSoundBtn">Test</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="stopSoundSelect">Recording Stop Cue</label>
+              <div class="input-with-btn">
+                <select id="stopSoundSelect"></select>
+                <button class="btn btn-ghost btn-sm" id="previewStopSoundBtn">Test</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section class="tab-panel" id="tab-updates">
+        <header class="page-head">
+          <div>
+            <h1>Updates &amp; Security</h1>
+            <p class="muted">Every Windows update is pinned to a GitHub Release tag and verified with Ed25519 + SHA-256 before extraction.</p>
+          </div>
+          <button class="btn btn-primary" id="checkUpdatesBtn">Check for Updates</button>
+        </header>
+
+        <section class="card">
+          <h2>Version &amp; Release Status</h2>
+          <div class="update-box">
+            <div>
+              <div class="update-title" id="updateTitle">Installed: Voxly v1.0.4</div>
+              <div class="muted" id="updateDesc">Click "Check for Updates" to query npm and verify signed release manifests.</div>
+            </div>
+            <button class="btn btn-primary hidden" id="installUpdateBtn">Install Verified Update</button>
+          </div>
+          <div class="code-line hidden" id="updateCmdLine"></div>
+        </section>
+
+        <section class="card">
+          <h2>Security Architecture</h2>
+          <ul class="bullet-list">
+            <li><strong>Ed25519 Signed Manifests:</strong> Downloads require a valid signature matching the embedded Voxly public key (<code>voxly-ed25519-v1</code>).</li>
+            <li><strong>SHA-256 &amp; Safe Extraction:</strong> Every ZIP byte count and digest is verified, and path-traversal or symlink ZIP entries are rejected before touching disk.</li>
+            <li><strong>DPAPI Secret Storage:</strong> Groq, OpenAI, and Cloud LLM keys are encrypted locally using Windows <code>CryptProtectData</code>.</li>
+            <li><strong>Privacy Telemetry:</strong> Anonymous opt-in install count can be toggled below; spoken audio and API keys are never logged.</li>
+          </ul>
+          <label class="toggle-row mt-12">
+            <input type="checkbox" id="telemetryEnabled" />
+            <span>Allow anonymous app version telemetry</span>
+          </label>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

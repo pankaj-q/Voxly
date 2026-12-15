@@ -1,0 +1,135 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod coordinator;
+mod transcription;
+
+use coordinator::{AppCoordinator, UiStateSnapshot, UpdateCheckResponse};
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, State, WindowEvent};
+use voxly_core::models::AppConfig;
+use voxly_win32::sounds::play_cue_by_name;
+
+#[tauri::command]
+fn get_state(coord: State<'_, Arc<AppCoordinator>>) -> UiStateSnapshot {
+    coord.snapshot()
+}
+
+#[tauri::command]
+fn save_config(coord: State<'_, Arc<AppCoordinator>>, config: AppConfig) -> Result<UiStateSnapshot, String> {
+    play_cue_by_name("kenney:toggle_001");
+    coord.update_config(config)
+}
+
+#[tauri::command]
+fn save_secrets(
+    coord: State<'_, Arc<AppCoordinator>>,
+    groq_api_key: String,
+    open_ai_api_key: String,
+    cloud_llm_api_key: String,
+) -> Result<UiStateSnapshot, String> {
+    play_cue_by_name("kenney:confirmation_002");
+    coord.update_secrets(groq_api_key, open_ai_api_key, cloud_llm_api_key)
+}
+
+#[tauri::command]
+fn toggle_recording(coord: State<'_, Arc<AppCoordinator>>) -> UiStateSnapshot {
+    play_cue_by_name("kenney:click_004");
+    coord.toggle_manual_recording();
+    coord.snapshot()
+}
+
+#[tauri::command]
+fn clear_history(coord: State<'_, Arc<AppCoordinator>>) -> Result<UiStateSnapshot, String> {
+    let mut next = coord.config.lock().map(|g| g.clone()).unwrap_or_default();
+    next.history.clear();
+    coord.update_config(next)
+}
+
+#[tauri::command]
+fn preview_sound(sound_name: String) {
+    play_cue_by_name(&sound_name);
+}
+
+#[tauri::command]
+fn check_updates(coord: State<'_, Arc<AppCoordinator>>) -> UpdateCheckResponse {
+    coord.check_updates()
+}
+
+#[tauri::command]
+fn install_update(
+    coord: State<'_, Arc<AppCoordinator>>,
+    version: Option<String>,
+) -> Result<String, String> {
+    play_cue_by_name("kenney:confirmation_002");
+    coord.install_update(version)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let coord = AppCoordinator::new(app.handle().clone());
+            app.manage(Arc::clone(&coord));
+
+            let open_item = MenuItem::with_id(app, "open", "Open Voxly Dashboard", true, None::<&str>)?;
+            let rec_item = MenuItem::with_id(app, "toggle", "Start / Stop Dictation", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit Voxly", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_item, &rec_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Voxly — Voice Flow")
+                .on_menu_event({
+                    let c = Arc::clone(&coord);
+                    move |app, event| match event.id.as_ref() {
+                        "open" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                        "toggle" => c.toggle_manual_recording(),
+                        "quit" => std::process::exit(0),
+                        _ => {}
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(win) = tray.app_handle().get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            save_config,
+            save_secrets,
+            toggle_recording,
+            clear_history,
+            preview_sound,
+            check_updates,
+            install_update
+        ])
+        .run(tauri::generate_context!())
+        .expect("Failed to launch Voxly Windows application");
+}

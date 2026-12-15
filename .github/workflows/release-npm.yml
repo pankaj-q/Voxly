@@ -1,46 +1,154 @@
-name: Release & Publish to npm
+name: Release & Publish Voxly (macOS + Windows)
 
 on:
   push:
     tags:
-      - "v*.*.*"
+      - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
   id-token: write
 
 jobs:
-  release:
+  build-macos:
     runs-on: macos-15
-    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
+          node-version: '20'
 
-      - name: Extract version from tag
-        id: meta
+      - name: Validate release tag matches package.json version
         run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          npm version "$TAG_VER" --no-git-tag-version --allow-same-version >/dev/null
-          echo "version=$TAG_VER" >> "$GITHUB_OUTPUT"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          echo "VERSION=$PKG_VER" >> "$GITHUB_ENV"
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]] && [[ "${GITHUB_REF_NAME#v}" != "$PKG_VER" ]]; then
+            echo "✗ Git tag ${GITHUB_REF_NAME} does not match package.json version $PKG_VER"
+            exit 1
+          fi
 
-      - name: Package & verify Voxly.app
+      - name: Run Swift self-tests
+        run: swift run VoxlySelfTest
+
+      - name: Build & archive macOS arm64 bundle
         env:
           VOXLY_SIGN_IDENTITY: ${{ secrets.VOXLY_SIGN_IDENTITY || '-' }}
-        run: ./scripts/package_npm.sh
+        run: |
+          ./scripts/build_app.sh --version "$VERSION"
+          COPYFILE_DISABLE=1 /usr/bin/tar -czf dist/Voxly-macos-arm64.tar.gz -C dist Voxly.app
 
-      - name: Upload GitHub Release asset
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-macos-arm64
+          path: dist/Voxly-macos-arm64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            rust_target: x86_64-pc-windows-msvc
+            zip_name: Voxly-windows-x64.zip
+            run_tests: true
+          - arch: arm64
+            rust_target: aarch64-pc-windows-msvc
+            zip_name: Voxly-windows-arm64.zip
+            run_tests: false
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            windows/target/
+          key: ${{ runner.os }}-${{ matrix.rust_target }}-cargo-${{ hashFiles('windows/**/Cargo.toml') }}
+
+      - name: Verify Cargo workspace tests (x64)
+        if: matrix.run_tests
+        run: cargo test --manifest-path windows/Cargo.toml --workspace --lib
+
+      - name: Build Windows Tauri release binary (${{ matrix.rust_target }})
+        run: cargo build --manifest-path windows/Cargo.toml --bin Voxly --release --target ${{ matrix.rust_target }}
+
+      - name: Package deterministic Windows ZIP (${{ matrix.zip_name }})
+        shell: pwsh
+        run: |
+          $exe = "windows/target/${{ matrix.rust_target }}/release/Voxly.exe"
+          if (-not (Test-Path $exe)) { throw "Missing built binary: $exe" }
+          New-Item -ItemType Directory -Force -Path dist/Voxly | Out-Null
+          Copy-Item -Force $exe dist/Voxly/Voxly.exe
+          python -c "import zipfile; z=zipfile.ZipFile('dist/${{ matrix.zip_name }}', 'w', zipfile.ZIP_DEFLATED); z.write('dist/Voxly/Voxly.exe', 'Voxly/Voxly.exe'); z.close()"
+
+      - name: Upload Windows artifact (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-windows-${{ matrix.arch }}
+          path: dist/${{ matrix.zip_name }}
+          if-no-files-found: error
+
+  release-and-publish:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download built platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Assemble & Ed25519-sign multi-OS manifest
+        env:
+          VOXLY_MANIFEST_SIGNING_KEY: ${{ secrets.VOXLY_MANIFEST_SIGNING_KEY }}
+        run: |
+          rm -rf prebuilt
+          mkdir -p prebuilt
+          node scripts/assemble_manifest.mjs --dir release-assets --out prebuilt/manifest.json --sign
+          cp prebuilt/manifest.json release-assets/manifest.json
+
+      - name: Run CLI, crypto, zip-safety & cross-OS spec tests
+        run: |
+          npm run test:cli
+          npm run test:spec
+          npm pack --dry-run
+
+      - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            prebuilt/Voxly.app.tar.gz
-            prebuilt/manifest.json
+            release-assets/Voxly-macos-arm64.tar.gz
+            release-assets/Voxly-windows-x64.zip
+            release-assets/Voxly-windows-arm64.zip
+            release-assets/manifest.json
 
-      - name: Publish to npm
+      - name: Publish lightweight npm package
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public

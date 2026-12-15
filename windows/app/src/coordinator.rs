@@ -1,0 +1,629 @@
+use crate::transcription::{polish_with_cloud_llm, transcribe_samples};
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+use voxly_audio::capture::AudioCapture;
+use voxly_audio::dsp::has_active_speech;
+use voxly_core::models::{AppConfig, CleanupMode, TranscriptRecord};
+use voxly_core::secrets::{load_secrets, save_secrets, ApiSecrets};
+use voxly_core::text_processor::process_local_pipeline;
+use voxly_core::updater::{
+    current_windows_target_key, extract_safe_zip_to_dir, is_newer_version, verify_sha256_hex,
+    verify_signed_manifest, SignedManifest,
+};
+use voxly_win32::hotkeys::{HotkeyAction, HotkeyManager};
+use voxly_win32::hud::{FloatingHud, HudPhase};
+use voxly_win32::paster::{frontmost_app_name, insert_text_at_cursor};
+use voxly_win32::sounds::play_cue_by_name;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiStateSnapshot {
+    pub version: String,
+    pub phase: String,
+    pub last_error: Option<String>,
+    pub config: AppConfig,
+    pub has_groq_key: bool,
+    pub has_open_ai_key: bool,
+    pub has_cloud_llm_key: bool,
+    pub microphones: Vec<String>,
+    pub total_words: usize,
+    pub estimated_minutes_saved: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResponse {
+    pub status: String, // "up_to_date" | "update_available" | "unavailable"
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub install_command: Option<String>,
+    pub message: Option<String>,
+}
+
+pub struct AppCoordinator {
+    app_handle: AppHandle,
+    rt: tokio::runtime::Runtime,
+    pub config: Mutex<AppConfig>,
+    pub secrets: Mutex<ApiSecrets>,
+    capture: Arc<Mutex<AudioCapture>>,
+    hud: Arc<FloatingHud>,
+    hotkeys: Mutex<Option<HotkeyManager>>,
+    is_listening: Arc<AtomicBool>,
+    is_busy: Arc<AtomicBool>,
+    chunk_texts: Arc<Mutex<Vec<String>>>,
+    last_error: Mutex<Option<String>>,
+    phase_label: Mutex<String>,
+}
+
+impl AppCoordinator {
+    pub fn new(app_handle: AppHandle) -> Arc<Self> {
+        let config = AppConfig::load();
+        let secrets = load_secrets();
+        let rt = tokio::runtime::Runtime::new().expect("Tokio runtime init failed");
+        let coordinator = Arc::new(Self {
+            app_handle,
+            rt,
+            config: Mutex::new(config),
+            secrets: Mutex::new(secrets),
+            capture: Arc::new(Mutex::new(AudioCapture::new())),
+            hud: Arc::new(FloatingHud::new()),
+            hotkeys: Mutex::new(None),
+            is_listening: Arc::new(AtomicBool::new(false)),
+            is_busy: Arc::new(AtomicBool::new(false)),
+            chunk_texts: Arc::new(Mutex::new(Vec::new())),
+            last_error: Mutex::new(None),
+            phase_label: Mutex::new("idle".to_string()),
+        });
+
+        let cfg = coordinator.config.lock().map(|g| g.clone()).unwrap_or_default();
+        let coord_weak = Arc::downgrade(&coordinator);
+        let hk = HotkeyManager::start(cfg.hotkey_preset, cfg.trigger_mode, move |action| {
+            if let Some(coord) = coord_weak.upgrade() {
+                coord.handle_hotkey_action(action);
+            }
+        });
+        if let Ok(mut guard) = coordinator.hotkeys.lock() {
+            *guard = Some(hk);
+        }
+
+        coordinator
+    }
+
+    pub fn snapshot(&self) -> UiStateSnapshot {
+        let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
+        let sec = self.secrets.lock().map(|g| g.clone()).unwrap_or_default();
+        let phase = self.phase_label.lock().map(|g| g.clone()).unwrap_or_else(|_| "idle".to_string());
+        let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
+        let total_words: usize = cfg.history.iter().map(|h| h.word_count).sum();
+        let w = total_words as f64;
+        let saved = ((w / 40.0) - (w / 140.0)).max(0.0);
+
+        UiStateSnapshot {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            phase,
+            last_error,
+            has_groq_key: !sec.groq_api_key.trim().is_empty(),
+            has_open_ai_key: !sec.open_ai_api_key.trim().is_empty(),
+            has_cloud_llm_key: !sec.cloud_llm_api_key.trim().is_empty(),
+            microphones: AudioCapture::list_input_devices(),
+            total_words,
+            estimated_minutes_saved: saved,
+            config: cfg,
+        }
+    }
+
+    fn emit_snapshot(&self) {
+        let snap = self.snapshot();
+        let _ = self.app_handle.emit("voxly://state", snap);
+    }
+
+    pub fn handle_hotkey_action(self: &Arc<Self>, action: HotkeyAction) {
+        match action {
+            HotkeyAction::StartRecording { hands_free } => self.start_recording(hands_free),
+            HotkeyAction::PromoteToHandsFree => {
+                if self.is_listening.load(Ordering::SeqCst) {
+                    if let Ok(mut p) = self.phase_label.lock() {
+                        *p = "listening (locked)".to_string();
+                    }
+                    self.emit_snapshot();
+                }
+            }
+            HotkeyAction::FinishRecording => self.finish_recording(),
+            HotkeyAction::CancelRecording => self.cancel_recording(),
+        }
+    }
+
+    pub fn toggle_manual_recording(self: &Arc<Self>) {
+        if self.is_listening.load(Ordering::SeqCst) {
+            self.finish_recording();
+        } else {
+            self.start_recording(true);
+        }
+    }
+
+    pub fn start_recording(self: &Arc<Self>, hands_free: bool) {
+        if self.is_listening.load(Ordering::SeqCst) || self.is_busy.load(Ordering::SeqCst) {
+            return;
+        }
+        let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
+
+        if let Ok(mut chunks) = self.chunk_texts.lock() {
+            chunks.clear();
+        }
+        if let Ok(mut err) = self.last_error.lock() {
+            *err = None;
+        }
+
+        let start_res = self
+            .capture
+            .lock()
+            .map_err(|_| "Audio capture lock error".to_string())
+            .and_then(|mut c| c.start(&cfg.selected_mic_name));
+
+        if let Err(e) = start_res {
+            if let Ok(mut err) = self.last_error.lock() {
+                *err = Some(e.clone());
+            }
+            if let Ok(hk) = self.hotkeys.lock() {
+                if let Some(h) = hk.as_ref() {
+                    h.reset_to_idle();
+                }
+            }
+            self.hud.set_phase(HudPhase::Notice {
+                message: e,
+                is_error: true,
+            });
+            self.emit_snapshot();
+            return;
+        }
+
+        self.is_listening.store(true, Ordering::SeqCst);
+        if cfg.play_sound_cues {
+            play_cue_by_name(&cfg.start_sound_name);
+        }
+        if let Ok(mut p) = self.phase_label.lock() {
+            *p = if hands_free {
+                "listening (locked)".to_string()
+            } else {
+                "listening".to_string()
+            };
+        }
+        self.emit_snapshot();
+
+        // Background HUD meter + pause-bounded chunk worker while user speaks
+        let coord = Arc::clone(self);
+        self.rt.spawn(async move {
+            let mut tick_count = 0u64;
+            while coord.is_listening.load(Ordering::SeqCst) {
+                let bars = coord
+                    .capture
+                    .lock()
+                    .map(|c| c.five_band_levels())
+                    .unwrap_or([0.12; 5]);
+                let style = coord
+                    .config
+                    .lock()
+                    .map(|g| g.indicator_style)
+                    .unwrap_or_default();
+                coord.hud.set_phase(HudPhase::Listening {
+                    bars,
+                    hands_free,
+                    style,
+                });
+
+                tick_count += 1;
+                if tick_count % 10 == 0 {
+                    let ready = coord
+                        .capture
+                        .lock()
+                        .ok()
+                        .and_then(|c| c.pop_ready_chunk(5.0, 12.0));
+                    if let Some(chunk) = ready {
+                        if has_active_speech(&chunk) {
+                            let cfg_snap = coord.config.lock().map(|g| g.clone()).unwrap_or_default();
+                            let sec_snap = coord.secrets.lock().map(|g| g.clone()).unwrap_or_default();
+                            if let Ok(txt) = transcribe_samples(&chunk, &cfg_snap, &sec_snap).await {
+                                let clean = txt.trim().to_string();
+                                if !clean.is_empty() {
+                                    if let Ok(mut list) = coord.chunk_texts.lock() {
+                                        list.push(clean);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(35)).await;
+            }
+        });
+    }
+
+    pub fn cancel_recording(&self) {
+        if !self.is_listening.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(mut cap) = self.capture.lock() {
+            cap.cancel();
+        }
+        if let Ok(hk) = self.hotkeys.lock() {
+            if let Some(h) = hk.as_ref() {
+                h.reset_to_idle();
+            }
+        }
+        self.hud.set_phase(HudPhase::Hidden);
+        if let Ok(mut p) = self.phase_label.lock() {
+            *p = "idle".to_string();
+        }
+        self.emit_snapshot();
+    }
+
+    pub fn finish_recording(self: &Arc<Self>) {
+        if !self.is_listening.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.is_busy.store(true, Ordering::SeqCst);
+
+        let coord = Arc::clone(self);
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let captured = coord
+                .capture
+                .lock()
+                .ok()
+                .map(|mut c| c.stop_tail());
+
+            let cfg = coord.config.lock().map(|g| g.clone()).unwrap_or_default();
+            let sec = coord.secrets.lock().map(|g| g.clone()).unwrap_or_default();
+
+            if cfg.play_sound_cues {
+                play_cue_by_name(&cfg.stop_sound_name);
+            }
+            if let Ok(hk) = coord.hotkeys.lock() {
+                if let Some(h) = hk.as_ref() {
+                    h.reset_to_idle();
+                }
+            }
+
+            let Some(cap) = captured else {
+                coord.hud.set_phase(HudPhase::Hidden);
+                coord.is_busy.store(false, Ordering::SeqCst);
+                return;
+            };
+
+            if cap.all_samples.len() <= 2000 || cap.duration_seconds < 0.12 {
+                coord.hud.set_phase(HudPhase::Hidden);
+                if let Ok(mut p) = coord.phase_label.lock() {
+                    *p = "idle".to_string();
+                }
+                coord.is_busy.store(false, Ordering::SeqCst);
+                coord.emit_snapshot();
+                return;
+            }
+
+            coord.hud.set_phase(HudPhase::Transcribing {
+                style: cfg.indicator_style,
+            });
+            if let Ok(mut p) = coord.phase_label.lock() {
+                *p = "transcribing".to_string();
+            }
+            coord.emit_snapshot();
+
+            let prefix_chunks = coord
+                .chunk_texts
+                .lock()
+                .map(|mut l| std::mem::take(&mut *l))
+                .unwrap_or_default();
+
+            let raw_res = if !prefix_chunks.is_empty() {
+                let mut parts = prefix_chunks;
+                if cap.tail_samples.len() > 1600 && has_active_speech(&cap.tail_samples) {
+                    match transcribe_samples(&cap.tail_samples, &cfg, &sec).await {
+                        Ok(tail) => {
+                            let clean = tail.trim().to_string();
+                            if !clean.is_empty() {
+                                parts.push(clean);
+                            }
+                            Ok(parts.join(" "))
+                        }
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    Ok(parts.join(" "))
+                }
+            } else {
+                transcribe_samples(&cap.all_samples, &cfg, &sec).await
+            };
+
+            match raw_res {
+                Ok(raw_text) => {
+                    let trimmed = raw_text.trim().to_string();
+                    if trimmed.is_empty() {
+                        coord.hud.set_phase(HudPhase::Hidden);
+                    } else {
+                        let target_app = frontmost_app_name();
+                        let rules_enabled = cfg.cleanup_mode != CleanupMode::Off;
+                        let mut final_text = process_local_pipeline(
+                            &trimmed,
+                            &cfg.language_code,
+                            rules_enabled,
+                            cfg.remove_filler_words,
+                            &cfg.dictionary_entries,
+                        );
+
+                        if cfg.cleanup_mode == CleanupMode::CloudLLM {
+                            if let Some(polished) = polish_with_cloud_llm(
+                                &final_text,
+                                &target_app,
+                                cfg.language_code == "hinglish",
+                                &cfg,
+                                &sec,
+                            )
+                            .await
+                            {
+                                final_text = polished;
+                            }
+                        }
+
+                        if !final_text.is_empty() {
+                            let pasted = insert_text_at_cursor(
+                                &final_text,
+                                cfg.restore_clipboard,
+                                cfg.auto_enter_after_paste,
+                            );
+                            let wc = final_text.split_whitespace().count();
+                            let now_unix = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            if let Ok(mut cfg_guard) = coord.config.lock() {
+                                cfg_guard.history.insert(
+                                    0,
+                                    TranscriptRecord {
+                                        id: uuid::Uuid::new_v4().to_string(),
+                                        raw_text: trimmed,
+                                        final_text: final_text.clone(),
+                                        target_app_name: target_app,
+                                        duration_seconds: cap.duration_seconds,
+                                        word_count: wc,
+                                        backend_name: format!("{:?}", cfg.backend),
+                                        timestamp_unix: now_unix,
+                                    },
+                                );
+                                if cfg_guard.history.len() > 200 {
+                                    cfg_guard.history.truncate(200);
+                                }
+                                let _ = cfg_guard.save();
+                            }
+                            if !pasted {
+                                if let Ok(mut err) = coord.last_error.lock() {
+                                    *err = Some("Copied to clipboard (SendInput blocked by elevated app)".to_string());
+                                }
+                            }
+                        }
+                        coord.hud.set_phase(HudPhase::Hidden);
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut err) = coord.last_error.lock() {
+                        *err = Some(e.clone());
+                    }
+                    coord.hud.set_phase(HudPhase::Notice {
+                        message: e,
+                        is_error: true,
+                    });
+                    tokio::time::sleep(Duration::from_millis(2200)).await;
+                    coord.hud.set_phase(HudPhase::Hidden);
+                }
+            }
+
+            if let Ok(mut p) = coord.phase_label.lock() {
+                *p = "idle".to_string();
+            }
+            coord.is_busy.store(false, Ordering::SeqCst);
+            coord.emit_snapshot();
+        });
+    }
+
+    pub fn update_config(&self, next: AppConfig) -> Result<UiStateSnapshot, String> {
+        let hotkey_preset = next.hotkey_preset;
+        let trigger_mode = next.trigger_mode;
+        next.save()?;
+        if let Ok(mut guard) = self.config.lock() {
+            *guard = next;
+        }
+        if let Ok(hk) = self.hotkeys.lock() {
+            if let Some(h) = hk.as_ref() {
+                h.reconfigure(hotkey_preset, trigger_mode);
+            }
+        }
+        let snap = self.snapshot();
+        self.emit_snapshot();
+        Ok(snap)
+    }
+
+    pub fn update_secrets(&self, groq: String, openai: String, llm: String) -> Result<UiStateSnapshot, String> {
+        let mut next = self.secrets.lock().map(|g| g.clone()).unwrap_or_default();
+        if !groq.is_empty() {
+            next.groq_api_key = groq;
+        }
+        if !openai.is_empty() {
+            next.open_ai_api_key = openai;
+        }
+        if !llm.is_empty() {
+            next.cloud_llm_api_key = llm;
+        }
+        save_secrets(&next)?;
+        if let Ok(mut guard) = self.secrets.lock() {
+            *guard = next;
+        }
+        let snap = self.snapshot();
+        self.emit_snapshot();
+        Ok(snap)
+    }
+
+    pub fn check_updates(&self) -> UpdateCheckResponse {
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        self.rt.block_on(async {
+            #[derive(serde::Deserialize)]
+            struct RegistryPayload {
+                version: String,
+                dist: Option<DistPayload>,
+            }
+            #[derive(serde::Deserialize)]
+            struct DistPayload {
+                tarball: Option<String>,
+                integrity: Option<String>,
+            }
+
+            let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(8)).build() else {
+                return UpdateCheckResponse {
+                    status: "unavailable".into(),
+                    current_version: current,
+                    latest_version: None,
+                    install_command: None,
+                    message: Some("HTTP client failed".into()),
+                };
+            };
+
+            let Ok(resp) = client.get("https://registry.npmjs.org/voxly/latest").send().await else {
+                return UpdateCheckResponse {
+                    status: "unavailable".into(),
+                    current_version: current,
+                    latest_version: None,
+                    install_command: None,
+                    message: Some("Offline or npm registry unreachable.".into()),
+                };
+            };
+            if !resp.status().is_success() {
+                return UpdateCheckResponse {
+                    status: "unavailable".into(),
+                    current_version: current,
+                    latest_version: None,
+                    install_command: None,
+                    message: Some(format!("Registry returned HTTP {}", resp.status().as_u16())),
+                };
+            }
+            let Ok(payload) = resp.json::<RegistryPayload>().await else {
+                return UpdateCheckResponse {
+                    status: "unavailable".into(),
+                    current_version: current,
+                    latest_version: None,
+                    install_command: None,
+                    message: Some("Invalid registry response.".into()),
+                };
+            };
+
+            if is_newer_version(&payload.version, &current) {
+                let _ = (payload.dist.as_ref().and_then(|d| d.tarball.as_ref()), payload.dist.as_ref().and_then(|d| d.integrity.as_ref()));
+                UpdateCheckResponse {
+                    status: "update_available".into(),
+                    current_version: current,
+                    latest_version: Some(payload.version),
+                    install_command: Some("npm install -g voxly@latest && voxly".into()),
+                    message: None,
+                }
+            } else {
+                UpdateCheckResponse {
+                    status: "up_to_date".into(),
+                    current_version: current,
+                    latest_version: Some(payload.version),
+                    install_command: None,
+                    message: None,
+                }
+            }
+        })
+    }
+
+    pub fn install_update(&self, target_version: Option<String>) -> Result<String, String> {
+        let latest = match target_version.filter(|s| !s.trim().is_empty()) {
+            Some(v) => v,
+            None => match self.check_updates().latest_version {
+                Some(v) => v,
+                None => return Err("Could not determine latest version from npm registry.".into()),
+            },
+        };
+        let manifest_url = format!(
+            "https://github.com/pankaj-q/Voxly/releases/download/v{}/manifest.json",
+            latest
+        );
+        let target_key = current_windows_target_key();
+
+        let (staging_dir, install_dir, exe_path) = self.rt.block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let manifest_resp = client.get(&manifest_url).send().await.map_err(|e| e.to_string())?;
+            if !manifest_resp.status().is_success() {
+                return Err(format!(
+                    "Release manifest v{} not available yet (HTTP {}). Run: npm install -g voxly@latest",
+                    latest,
+                    manifest_resp.status().as_u16()
+                ));
+            }
+            let manifest: SignedManifest = manifest_resp.json().await.map_err(|e| e.to_string())?;
+            verify_signed_manifest(&manifest, &latest, "voxly")?;
+
+            let artifact = manifest
+                .artifacts
+                .get(target_key)
+                .ok_or_else(|| format!("No signed Windows artifact found for {}", target_key))?;
+
+            let zip_resp = client.get(&artifact.url).send().await.map_err(|e| e.to_string())?;
+            if !zip_resp.status().is_success() {
+                return Err(format!("Failed to download Windows update archive (HTTP {})", zip_resp.status().as_u16()));
+            }
+            let zip_bytes = zip_resp.bytes().await.map_err(|e| e.to_string())?;
+            if zip_bytes.len() as u64 != artifact.size {
+                return Err("Downloaded archive size mismatch against signed manifest.".into());
+            }
+            if !verify_sha256_hex(&zip_bytes, &artifact.sha256) {
+                return Err("Downloaded archive SHA-256 verification failed.".into());
+            }
+
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let install_dir = exe
+                .parent()
+                .ok_or_else(|| "Missing executable directory".to_string())?
+                .to_path_buf();
+            let staging = std::env::temp_dir().join(format!("voxly-update-{}", latest));
+            let _ = std::fs::remove_dir_all(&staging);
+            std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+            extract_safe_zip_to_dir(&zip_bytes, &artifact.sha256, "Voxly", &staging)?;
+            Ok::<_, String>((staging, install_dir, exe))
+        })?;
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let script_path = std::env::temp_dir().join("voxly-swap-update.cmd");
+            let script = format!(
+                "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nxcopy /E /Y /I \"{}\\*\" \"{}\" >nul\r\nif errorlevel 1 exit /b 1\r\nrmdir /S /Q \"{}\"\r\nstart \"\" \"{}\"\r\n",
+                staging_dir.display(),
+                install_dir.display(),
+                staging_dir.display(),
+                exe_path.display()
+            );
+            std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
+            std::process::Command::new("cmd.exe")
+                .args(["/C", &script_path.to_string_lossy()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(350));
+                std::process::exit(0);
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (staging_dir, install_dir, exe_path);
+        }
+
+        Ok(format!("Verified Ed25519 + SHA-256 for v{}. Restarting...", latest))
+    }
+}

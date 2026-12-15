@@ -1,24 +1,76 @@
-const FALLBACK_VERSION = "1.0.3";
+const FALLBACK_VERSION = "1.0.5";
 const RELEASES_BASE = "https://github.com/pankaj-q/Voxly/releases";
+
+async function detectVisitorPlatform() {
+  const ua = navigator.userAgent || "";
+  const isWindows = /Windows/i.test(ua);
+  if (isWindows) {
+    let arch = "x64";
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      try {
+        const hi = await navigator.userAgentData.getHighEntropyValues(["architecture"]);
+        if (hi?.architecture === "arm") arch = "arm64";
+      } catch {
+        // Fallback to x64
+      }
+    } else if (/ARM64|WOA64/i.test(ua)) {
+      arch = "arm64";
+    }
+    return arch === "arm64"
+      ? {
+          id: "win-arm64",
+          filename: "Voxly-windows-arm64.zip",
+          label: "Download for Windows ARM64",
+        }
+      : {
+          id: "win-x64",
+          filename: "Voxly-windows-x64.zip",
+          label: "Download for Windows",
+        };
+  }
+  return {
+    id: "mac-arm64",
+    filename: "Voxly-macos-arm64.tar.gz",
+    label: "Download for Mac",
+  };
+}
 
 async function syncLatestVersion() {
   const versionBadges = document.querySelectorAll("[data-latest-version]");
   const downloadButtons = document.querySelectorAll("[data-download-link]");
+  const target = await detectVisitorPlatform();
 
-  const applyVersion = (ver, tarballHref) => {
+  const applyVersion = (ver, usePinned) => {
+    const assetUrl = (filename) =>
+      usePinned
+        ? `${RELEASES_BASE}/download/v${encodeURIComponent(ver)}/${filename}`
+        : `${RELEASES_BASE}/latest/download/${filename}`;
+
     versionBadges.forEach((el) => {
       el.textContent = `v${ver}`;
     });
     downloadButtons.forEach((el) => {
-      if (tarballHref) {
-        el.setAttribute("href", tarballHref);
-      }
+      el.setAttribute("href", assetUrl(target.filename));
       const label = el.querySelector("[data-download-label]");
       if (label) {
-        label.textContent = `Download for Mac (v${ver})`;
+        label.textContent = `${target.label} (v${ver})`;
+      }
+    });
+
+    const altMap = {
+      "mac-arm64": "Voxly-macos-arm64.tar.gz",
+      "win-x64": "Voxly-windows-x64.zip",
+      "win-arm64": "Voxly-windows-arm64.zip",
+    };
+    document.querySelectorAll("[data-alt-download]").forEach((el) => {
+      const key = el.getAttribute("data-alt-download");
+      if (key && altMap[key]) {
+        el.setAttribute("href", assetUrl(altMap[key]));
       }
     });
   };
+
+  applyVersion(FALLBACK_VERSION, false);
 
   try {
     const controller = new AbortController();
@@ -31,13 +83,10 @@ async function syncLatestVersion() {
     if (!res.ok) return;
     const data = await res.json();
     if (data?.version) {
-      applyVersion(
-        data.version,
-        `${RELEASES_BASE}/download/v${encodeURIComponent(data.version)}/Voxly.app.tar.gz`
-      );
+      applyVersion(data.version, true);
     }
   } catch {
-    applyVersion(FALLBACK_VERSION, `${RELEASES_BASE}/latest/download/Voxly.app.tar.gz`);
+    // Keep fallback
   }
 }
 

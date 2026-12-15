@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Voxly — Voice-to-Text for macOS</title>
-  <meta name="description" content="Private, ultra-fast macOS menu bar dictation with WhisperKit CoreML, Apple Speech, and bilingual Hinglish support. Paste cleanly at your cursor in any app." />
+  <title>Voxly — Voice-to-Text for macOS &amp; Windows</title>
+  <meta name="description" content="Private, ultra-fast voice dictation for macOS and Windows (x64 & ARM64) with WhisperKit, Groq, Windows Speech, and bilingual Hinglish support. Paste cleanly at your cursor in any app." />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -19,7 +19,7 @@
           <span></span><span></span><span></span><span></span><span></span>
         </span>
         <span>Voxly</span>
-        <span class="version-pill" data-latest-version>v1.0.3</span>
+        <span class="version-pill" data-latest-version>v1.0.4</span>
       </a>
 
       <nav class="nav-links" aria-label="Main navigation">
@@ -28,7 +28,7 @@
         <a class="hide-mobile" href="#hinglish">Hinglish</a>
         <a href="./docs.html">Documentation</a>
         <a class="hide-mobile" href="https://github.com/pankaj-q/Voxly" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a class="nav-cta" data-download-link href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly.app.tar.gz">Download</a>
+        <a class="nav-cta" data-download-link href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-macos-arm64.tar.gz">Download</a>
       </nav>
     </div>
   </header>
@@ -38,29 +38,29 @@
       <div class="container">
         <div class="hero-eyebrow hero-stagger">
           <span class="live-dot" aria-hidden="true"></span>
-          <span>macOS 15.0+ · Apple Silicon · Free &amp; Open Source</span>
+          <span>macOS 15+ &amp; Windows 10/11 (x64 / ARM64) · Free &amp; Open Source</span>
         </div>
 
         <h1 class="hero-stagger">
-          Speak cleanly. Paste <em class="hl-mark">anywhere</em> on your Mac.
+          Speak cleanly. Paste <em class="hl-mark">anywhere</em> you type.
         </h1>
 
         <p class="hero-sub hero-stagger">
-          A quiet native Swift menu bar app for terminals, AI prompts, and editors. Hold your hotkey, speak in <strong>English</strong> or <strong>Hinglish</strong>, and review clean pasted text before you press Return.
+          Native Swift on macOS and lightweight Rust + Win32 on Windows for terminals, AI prompts, and editors. Hold your hotkey, speak in <strong>English</strong> or <strong>Hinglish</strong>, and review clean pasted text before you press Enter.
         </p>
 
         <div class="install-bar hero-stagger">
           <a
             class="btn-primary"
             data-download-link
-            href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly.app.tar.gz"
+            href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-macos-arm64.tar.gz"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
-            <span data-download-label>Download for Mac (v1.0.3)</span>
+            <span data-download-label>Download for Mac (v1.0.4)</span>
           </a>
 
           <div class="cmd-box" role="region" aria-label="Install via npm">
@@ -73,15 +73,17 @@
         </div>
 
         <div class="hero-links hero-stagger">
+          <a data-alt-download="mac-arm64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-macos-arm64.tar.gz">macOS (arm64)</a>
+          <span>·</span>
+          <a data-alt-download="win-x64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-windows-x64.zip">Windows (x64)</a>
+          <span>·</span>
+          <a data-alt-download="win-arm64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-windows-arm64.zip">Windows (ARM64)</a>
+          <span>·</span>
           <a href="./docs.html">Read Documentation →</a>
-          <span>·</span>
-          <a href="#preview">See App UI</a>
-          <span>·</span>
-          <span>5 global hotkeys · 0 accidental Enter sends</span>
         </div>
 
-        <p class="gatekeeper-note hero-stagger">
-          Terminal install via <code>npm</code> avoids macOS browser quarantine warnings. If downloading <code>.tar.gz</code> directly in a browser, move <code>Voxly.app</code> to Applications and allow it once in <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>.
+        <p class="gatekeeper-note hero-stagger" id="hero-os-note">
+          Every binary downloaded via <code>npm</code> is verified against an Ed25519-signed release manifest + SHA-256 checksum. If downloading directly in a browser, allow first-run unsigned prompt once (<strong>System Settings → Open Anyway</strong> on Mac, or <strong>More info → Run anyway</strong> in Windows SmartScreen).
         </p>
 
         <div class="demo-wrap hero-stagger">
@@ -319,20 +321,20 @@
         <div class="steps-grid" data-reveal>
           <div class="step-card">
             <div class="step-num">01 / INSTALL</div>
-            <h3>Install via npm or Archive</h3>
-            <p>Run <code>npm install -g voxly &amp;&amp; voxly</code> or download the <code>.tar.gz</code> release and drag <code>Voxly.app</code> to Applications.</p>
+            <h3>One Command on Mac &amp; Windows</h3>
+            <p>Run <code>npm install -g voxly &amp;&amp; voxly</code> in Terminal or PowerShell. Verified automatically with Ed25519 + SHA-256 before launching.</p>
           </div>
 
           <div class="step-card">
             <div class="step-num">02 / PERMISSIONS</div>
-            <h3>Grant Three Mac Toggles</h3>
-            <p>Open <strong>Voxly → Permissions</strong> in the menu bar to enable Microphone, Accessibility (⌘V paste), and Input Monitoring.</p>
+            <h3>Ready in Seconds</h3>
+            <p>On macOS, grant Microphone, Accessibility, and Input Monitoring once. On Windows 10/11, allow Microphone access and keep Voxly running in your system tray.</p>
           </div>
 
           <div class="step-card">
             <div class="step-num">03 / DICTATE</div>
             <h3>Choose Engine &amp; Speak</h3>
-            <p>Pick WhisperKit, Apple Speech, Groq, or OpenAI, hold your hotkey inside any app, release to paste, and press Return yourself.</p>
+            <p>Pick WhisperKit, Apple Speech, Windows Speech, Groq, or OpenAI, hold your hotkey inside any app, release to paste, and press Enter yourself.</p>
           </div>
         </div>
       </div>
@@ -341,7 +343,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <div>Voxly · Native macOS 15+ Apple Silicon Voice-to-Text · MIT License</div>
+      <div>Voxly · Native macOS 15+ &amp; Windows 10/11 Voice-to-Text · MIT License</div>
       <div class="footer-links">
         <a href="./docs.html">Documentation</a>
         <a href="./docs.html#cli">CLI Commands</a>

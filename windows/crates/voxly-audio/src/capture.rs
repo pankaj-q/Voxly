@@ -1,0 +1,272 @@
+use crate::dsp::{find_best_split_index, TARGET_SAMPLE_RATE};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, Stream, StreamConfig};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+struct SharedBuffer {
+    samples: Vec<f32>,
+    chunk_cursor: usize,
+    is_capturing: bool,
+    five_bands: [f32; 5],
+}
+
+impl Default for SharedBuffer {
+    fn default() -> Self {
+        Self {
+            samples: Vec::with_capacity(TARGET_SAMPLE_RATE * 30),
+            chunk_cursor: 0,
+            is_capturing: false,
+            five_bands: [0.12; 5],
+        }
+    }
+}
+
+pub struct CaptureResult {
+    pub tail_samples: Vec<f32>,
+    pub all_samples: Vec<f32>,
+    pub duration_seconds: f64,
+}
+
+pub struct AudioCapture {
+    shared: Arc<Mutex<SharedBuffer>>,
+    stream: Option<Stream>,
+    started_at: Option<Instant>,
+}
+
+impl Default for AudioCapture {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioCapture {
+    pub fn new() -> Self {
+        Self {
+            shared: Arc::new(Mutex::new(SharedBuffer::default())),
+            stream: None,
+            started_at: None,
+        }
+    }
+
+    pub fn list_input_devices() -> Vec<String> {
+        let mut names = vec!["default".to_string()];
+        let host = cpal::default_host();
+        if let Ok(devs) = host.input_devices() {
+            for dev in devs {
+                if let Ok(name) = dev.name() {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    pub fn start(&mut self, device_name: &str) -> Result<(), String> {
+        self.stop_stream_only();
+
+        let host = cpal::default_host();
+        let device = if device_name == "default" || device_name.is_empty() {
+            host.default_input_device()
+        } else {
+            host.input_devices()
+                .ok()
+                .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(device_name)))
+                .or_else(|| host.default_input_device())
+        }
+        .ok_or_else(|| "No active microphone device found.".to_string())?;
+
+        let supported = device
+            .default_input_config()
+            .map_err(|e| format!("Failed to read microphone config: {}", e))?;
+        let in_rate = supported.sample_rate().0 as usize;
+        let channels = supported.channels() as usize;
+        let sample_format = supported.sample_format();
+        let config: StreamConfig = supported.into();
+
+        {
+            let mut guard = self.shared.lock().map_err(|_| "Audio lock poisoned")?;
+            guard.samples.clear();
+            guard.chunk_cursor = 0;
+            guard.is_capturing = true;
+            guard.five_bands = [0.12; 5];
+        }
+
+        let shared = Arc::clone(&self.shared);
+        let push_mono = move |mono: &[f32]| {
+            let resampled = resample_linear(mono, in_rate, TARGET_SAMPLE_RATE);
+            if resampled.is_empty() {
+                return;
+            }
+            let level = resampled
+                .iter()
+                .fold(0.0f32, |m, &s| m.max(s.abs()))
+                .clamp(0.08, 1.0);
+            if let Ok(mut guard) = shared.lock() {
+                if guard.is_capturing {
+                    guard.samples.extend_from_slice(&resampled);
+                    for (i, b) in guard.five_bands.iter_mut().enumerate() {
+                        let weight = match i {
+                            2 => 1.0,
+                            1 | 3 => 0.85,
+                            _ => 0.65,
+                        };
+                        *b = (*b * 0.45 + (level * weight) * 0.55).clamp(0.10, 1.0);
+                    }
+                }
+            }
+        };
+
+        let stream = match sample_format {
+            SampleFormat::F32 => device.build_input_stream(
+                &config,
+                move |data: &[f32], _| {
+                    let mono = downmix_to_mono_f32(data, channels);
+                    push_mono(&mono);
+                },
+                |_| {},
+                None,
+            ),
+            SampleFormat::I16 => device.build_input_stream(
+                &config,
+                move |data: &[i16], _| {
+                    let floats: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
+                    let mono = downmix_to_mono_f32(&floats, channels);
+                    push_mono(&mono);
+                },
+                |_| {},
+                None,
+            ),
+            SampleFormat::U16 => device.build_input_stream(
+                &config,
+                move |data: &[u16], _| {
+                    let floats: Vec<f32> = data
+                        .iter()
+                        .map(|&s| (s as f32 / 32768.0) - 1.0)
+                        .collect();
+                    let mono = downmix_to_mono_f32(&floats, channels);
+                    push_mono(&mono);
+                },
+                |_| {},
+                None,
+            ),
+            other => {
+                return Err(format!("Unsupported microphone format: {:?}", other));
+            }
+        }
+        .map_err(|e| format!("Microphone capture error: {}", e))?;
+
+        stream.play().map_err(|e| format!("Audio stream play failed: {}", e))?;
+        self.stream = Some(stream);
+        self.started_at = Some(Instant::now());
+        Ok(())
+    }
+
+    pub fn five_band_levels(&self) -> [f32; 5] {
+        self.shared
+            .lock()
+            .map(|g| g.five_bands)
+            .unwrap_or([0.12; 5])
+    }
+
+    pub fn pop_ready_chunk(&self, min_secs: f64, max_secs: f64) -> Option<Vec<f32>> {
+        let min_samples = (min_secs * TARGET_SAMPLE_RATE as f64) as usize;
+        let max_samples = (max_secs * TARGET_SAMPLE_RATE as f64) as usize;
+
+        let (cursor, slice) = {
+            let guard = self.shared.lock().ok()?;
+            if !guard.is_capturing || guard.samples.len().saturating_sub(guard.chunk_cursor) < min_samples {
+                return None;
+            }
+            (guard.chunk_cursor, guard.samples[guard.chunk_cursor..].to_vec())
+        };
+
+        let rel_split = find_best_split_index(&slice, min_samples, max_samples)?;
+
+        let mut guard = self.shared.lock().ok()?;
+        if !guard.is_capturing || guard.chunk_cursor != cursor || cursor + rel_split > guard.samples.len() {
+            return None;
+        }
+        let chunk = guard.samples[cursor..cursor + rel_split].to_vec();
+        guard.chunk_cursor = cursor + rel_split;
+        Some(chunk)
+    }
+
+    pub fn stop_tail(&mut self) -> CaptureResult {
+        let duration = self
+            .started_at
+            .take()
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        self.stop_stream_only();
+
+        let (tail, all) = if let Ok(mut guard) = self.shared.lock() {
+            guard.is_capturing = false;
+            let all_s = std::mem::take(&mut guard.samples);
+            let cursor = guard.chunk_cursor.min(all_s.len());
+            let tail_s = if cursor > 0 {
+                all_s[cursor..].to_vec()
+            } else {
+                all_s.clone()
+            };
+            guard.chunk_cursor = 0;
+            (tail_s, all_s)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        CaptureResult {
+            tail_samples: tail,
+            all_samples: all,
+            duration_seconds: duration,
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.started_at = None;
+        self.stop_stream_only();
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.is_capturing = false;
+            guard.samples.clear();
+            guard.chunk_cursor = 0;
+            guard.five_bands = [0.12; 5];
+        }
+    }
+
+    fn stop_stream_only(&mut self) {
+        self.stream.take();
+    }
+}
+
+fn downmix_to_mono_f32(data: &[f32], channels: usize) -> Vec<f32> {
+    if channels <= 1 {
+        return data.to_vec();
+    }
+    let frames = data.len() / channels;
+    let mut mono = Vec::with_capacity(frames);
+    let inv = 1.0 / channels as f32;
+    for chunk in data.chunks_exact(channels) {
+        mono.push(chunk.iter().sum::<f32>() * inv);
+    }
+    mono
+}
+
+fn resample_linear(input: &[f32], src_rate: usize, dst_rate: usize) -> Vec<f32> {
+    if input.is_empty() || src_rate == 0 || src_rate == dst_rate {
+        return input.to_vec();
+    }
+    let ratio = dst_rate as f64 / src_rate as f64;
+    let out_len = ((input.len() as f64) * ratio).round().max(1.0) as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let src_pos = (i as f64) / ratio;
+        let idx = (src_pos as usize).min(input.len() - 1);
+        let frac = (src_pos - idx as f64) as f32;
+        let s0 = input[idx];
+        let s1 = input[(idx + 1).min(input.len() - 1)];
+        out.push(s0 + (s1 - s0) * frac);
+    }
+    out
+}

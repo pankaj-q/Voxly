@@ -2,16 +2,16 @@
 
 # 🎙️ Voxly
 
-**Private, ultra-fast voice-to-text for macOS — speak anywhere, paste cleanly at your cursor.**
+**Private, ultra-fast voice-to-text for macOS & Windows — speak anywhere, paste cleanly at your cursor.**
 
-[![Platform](https://img.shields.io/badge/macOS-15.0%2B-000000?style=for-the-badge&logo=apple&logoColor=white)](#platform-support)
-[![Architecture](https://img.shields.io/badge/Apple%20Silicon-arm64-4B5563?style=for-the-badge&logo=apple&logoColor=white)](#platform-support)
-[![Swift](https://img.shields.io/badge/Swift-6.0-F05138?style=for-the-badge&logo=swift&logoColor=white)](#-tech-stack)
+[![macOS](https://img.shields.io/badge/macOS-15.0%2B%20(arm64)-000000?style=for-the-badge&logo=apple&logoColor=white)](#platform-support)
+[![Windows](https://img.shields.io/badge/Windows-10%2F11%20(x64%20%26%20ARM64)-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#platform-support)
+[![Tech](https://img.shields.io/badge/Swift%206%20%2B%20Rust-Tauri%20v2-F05138?style=for-the-badge&logo=rust&logoColor=white)](#-tech-stack)
 [![npm](https://img.shields.io/npm/v/voxly?style=for-the-badge&logo=npm&color=CB3837)](https://www.npmjs.com/package/voxly)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563EB?style=for-the-badge)](LICENSE)
 
-*Inspired by Wispr Flow • Powered by WhisperKit CoreML GPU, Apple Speech, & Hinglish support*  
-*Works seamlessly in Claude, ChatGPT, OpenCode, Codex, Cursor, VS Code, Terminal, Arc, Chrome, Slack & Notes.*
+*Inspired by Wispr Flow • Native Swift + CoreML on macOS • Rust + Win32 + WebView2 on Windows • Bilingual Hinglish*  
+*Works seamlessly in Claude, ChatGPT, OpenCode, Codex, Cursor, VS Code, Terminal, PowerShell, Arc, Chrome, Slack & Notes.*
 
 [Quick Start](#-quick-start) • [Features](#-features) • [Hinglish Mode](#-bilingual-hinglish--languages) • [CLI Commands](#-cli-reference) • [Permissions](#-first-run-permissions) • [Deployment](#-deploying--versioning)
 
@@ -21,7 +21,7 @@
 
 ## ⚡ Quick Start
 
-Install Voxly directly from Terminal — **no Xcode or Swift toolchain required** (`3.7 MB` download, `9.8 MB` installed app):
+Install Voxly directly from Terminal (macOS) or PowerShell (Windows) — **no Xcode, Swift, or Rust toolchain required**:
 
 ```bash
 npm install -g voxly
@@ -34,7 +34,8 @@ Or try it immediately with `npx`:
 npx voxly
 ```
 
-> Look for the **waveform icon (`〰`)** in your macOS menu bar after launch.
+> - On **macOS**, look for the **waveform icon (`〰`)** in the menu bar.  
+> - On **Windows**, Voxly launches in your system tray (`Right Alt` global hotkey by default).
 
 ---
 
@@ -42,9 +43,15 @@ npx voxly
 
 | Requirement | Status | Notes |
 |---|---|---|
-| **macOS 15.0+ (Sequoia / Tahoe)** | ✅ Supported | Native SwiftUI + AppKit menu bar app |
-| **Apple Silicon (`M1` / `M2` / `M3` / `M4`)** | ✅ Supported | Metal/CoreML GPU acceleration |
-| **Windows / Linux** | ❌ Not supported | Uses Apple-native CoreAudio, `CGEvent`, CoreML & `SFSpeechRecognizer` |
+| **macOS 15.0+ (`arm64`)** | ✅ Supported | Native SwiftUI + AppKit + CoreML GPU |
+| **Windows 10 / 11 (`x64`)** | ✅ Supported | Native Rust + Win32 (`WASAPI`, `WH_KEYBOARD_LL`, `SendInput`) + Tauri v2 |
+| **Windows 10 / 11 (`ARM64`)** | ✅ Supported | Native ARM64 Windows binary (Snapdragon / Copilot+ PCs) |
+| **Linux** | ❌ Not supported | Gracefully exits on install with clear platform message |
+
+### Cryptographic Verification & Secret Storage
+
+- **Ed25519 Signed Release Manifests:** Both npm installs and in-app updates download binaries from pinned `https://github.com/pankaj-q/Voxly/releases/download/v<version>/` assets verified against an embedded Ed25519 public key (`voxly-ed25519-v1`) + `SHA-256` checksum + zip-slip/symlink rejection.
+- **OS Key Storage:** API keys are stored in **macOS Keychain** on Mac and **Windows DPAPI** (`CryptProtectData`) on Windows.
 
 ---
 
@@ -152,13 +159,14 @@ Open **Voxly → Permissions** from the menu bar icon (`〰`) to grant:
 ### Local Build & Self-Tests
 
 ```bash
-# Run Swift core unit checks (22 checks)
+# Run Swift core unit checks (26 checks)
 swift run VoxlySelfTest
 
-# Run Node CLI tests (3 tests)
+# Run Node CLI & cross-OS spec tests
 npm run test:cli
+npm run test:spec
 
-# Build, install to /Applications/Voxly.app, and launch locally
+# Build, install to /Applications/Voxly.app, and launch locally (macOS)
 ./scripts/release.sh
 ```
 
@@ -177,16 +185,16 @@ Or import `github.com/pankaj-q/Voxly` in the Vercel Dashboard with **no extra bu
 <details>
 <summary><b>Option A: Automated Release via GitHub Actions (Recommended)</b></summary>
 
-1. Add `NPM_TOKEN` (a Granular Access Token with **Packages: Read & write** and **Bypass 2FA** enabled) to **GitHub Repo → Settings → Secrets and variables → Actions**.
+1. Add `NPM_TOKEN` (Granular Access Token with **Packages: Read & write** and **Bypass 2FA**) and `VOXLY_MANIFEST_SIGNING_KEY` (Ed25519 PKCS#8 private key from `.env.signing.local`) to **GitHub Repo → Settings → Secrets and variables → Actions**.
 2. Bump the version, commit, and push a `v*.*.*` tag:
    ```bash
-   ./scripts/bump_version.sh minor   # e.g. 1.0.0 -> 1.1.0
+   ./scripts/bump_version.sh minor   # e.g. 1.0.4 -> 1.1.0
    git add -A
    git commit -m "Release v1.1.0"
    git tag v1.1.0
    git push origin HEAD --tags
    ```
-   [`.github/workflows/release-npm.yml`](.github/workflows/release-npm.yml) builds `Voxly.app` on `macos-15`, runs all Swift + CLI tests, attaches the tarball to GitHub Releases, and publishes to npm with provenance.
+   [`.github/workflows/release-npm.yml`](.github/workflows/release-npm.yml) builds macOS (`macos-15`) + Windows (`x64` & `ARM64` on `windows-latest`), runs all Swift/Cargo/Node tests, Ed25519-signs `manifest.json`, uploads all archives to GitHub Releases, and publishes the lightweight `voxly` package to npm.
 
 </details>
 
