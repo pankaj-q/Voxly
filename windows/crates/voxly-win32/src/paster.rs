@@ -56,7 +56,7 @@ mod win32_paster {
     use super::*;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
         OpenClipboard, SetClipboardData,
@@ -65,15 +65,25 @@ mod win32_paster {
         GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
-        VK_RETURN,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        VK_CONTROL, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_SHIFT,
     };
 
     const CF_UNICODETEXT: u32 = 13;
 
+    fn open_clipboard_with_retry() -> bool {
+        for _ in 0..8 {
+            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
     fn read_clipboard_unicode() -> Option<String> {
         unsafe {
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
+            if !open_clipboard_with_retry() {
                 return None;
             }
             let handle: HANDLE = GetClipboardData(CF_UNICODETEXT);
@@ -107,18 +117,45 @@ mod win32_paster {
             }
             let dst = GlobalLock(hmem) as *mut u16;
             if dst.is_null() {
+                GlobalFree(hmem);
                 return false;
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
             GlobalUnlock(hmem);
 
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
+            if !open_clipboard_with_retry() {
+                GlobalFree(hmem);
                 return false;
             }
             EmptyClipboard();
-            let ok = !SetClipboardData(CF_UNICODETEXT, hmem as _).is_null();
+            let set_ptr = SetClipboardData(CF_UNICODETEXT, hmem as _);
             CloseClipboard();
-            ok
+            if set_ptr.is_null() {
+                GlobalFree(hmem);
+                return false;
+            }
+            true
+        }
+    }
+
+    fn release_active_modifiers() {
+        let modifiers = [VK_MENU, VK_RMENU, VK_RCONTROL, VK_SHIFT];
+        let mut releases = Vec::new();
+        for vk in modifiers {
+            let down = unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+            if down {
+                releases.push(key_event(vk, true));
+            }
+        }
+        if !releases.is_empty() {
+            unsafe {
+                SendInput(
+                    releases.len() as u32,
+                    releases.as_ptr(),
+                    std::mem::size_of::<INPUT>() as i32,
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -178,6 +215,7 @@ mod win32_paster {
         let written_seq = unsafe { GetClipboardSequenceNumber() };
 
         std::thread::sleep(Duration::from_millis(25));
+        release_active_modifiers();
         send_ctrl_v();
 
         if press_enter_after {

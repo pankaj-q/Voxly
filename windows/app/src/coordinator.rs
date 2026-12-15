@@ -8,7 +8,7 @@ use voxly_audio::capture::AudioCapture;
 use voxly_audio::dsp::has_active_speech;
 use voxly_core::models::{AppConfig, CleanupMode, TranscriptRecord};
 use voxly_core::secrets::{load_secrets, save_secrets, ApiSecrets};
-use voxly_core::text_processor::process_local_pipeline;
+use voxly_core::text_processor::{is_hinglish_mode, process_local_pipeline};
 use voxly_core::updater::{
     current_windows_target_key, extract_safe_zip_to_dir, is_newer_version, verify_sha256_hex,
     verify_signed_manifest, SignedManifest,
@@ -54,6 +54,7 @@ pub struct AppCoordinator {
     is_listening: Arc<AtomicBool>,
     is_busy: Arc<AtomicBool>,
     chunk_texts: Arc<Mutex<Vec<String>>>,
+    chunk_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     last_error: Mutex<Option<String>>,
     phase_label: Mutex<String>,
 }
@@ -74,6 +75,7 @@ impl AppCoordinator {
             is_listening: Arc::new(AtomicBool::new(false)),
             is_busy: Arc::new(AtomicBool::new(false)),
             chunk_texts: Arc::new(Mutex::new(Vec::new())),
+            chunk_worker: Mutex::new(None),
             last_error: Mutex::new(None),
             phase_label: Mutex::new("idle".to_string()),
         });
@@ -195,7 +197,7 @@ impl AppCoordinator {
 
         // Background HUD meter + pause-bounded chunk worker while user speaks
         let coord = Arc::clone(self);
-        self.rt.spawn(async move {
+        let worker_handle = self.rt.spawn(async move {
             let mut tick_count = 0u64;
             while coord.is_listening.load(Ordering::SeqCst) {
                 let bars = coord
@@ -239,11 +241,21 @@ impl AppCoordinator {
                 tokio::time::sleep(Duration::from_millis(35)).await;
             }
         });
+        if let Ok(mut worker_guard) = self.chunk_worker.lock() {
+            if let Some(prev) = worker_guard.replace(worker_handle) {
+                prev.abort();
+            }
+        }
     }
 
     pub fn cancel_recording(&self) {
         if !self.is_listening.swap(false, Ordering::SeqCst) {
             return;
+        }
+        if let Ok(mut worker_guard) = self.chunk_worker.lock() {
+            if let Some(handle) = worker_guard.take() {
+                handle.abort();
+            }
         }
         if let Ok(mut cap) = self.capture.lock() {
             cap.cancel();
@@ -267,7 +279,12 @@ impl AppCoordinator {
         self.is_busy.store(true, Ordering::SeqCst);
 
         let coord = Arc::clone(self);
+        let worker_handle = self.chunk_worker.lock().ok().and_then(|mut g| g.take());
         self.rt.spawn(async move {
+            // Wait briefly for any active in-flight chunk transcription so middle speech isn't dropped
+            if let Some(handle) = worker_handle {
+                let _ = tokio::time::timeout(Duration::from_secs(12), handle).await;
+            }
             tokio::time::sleep(Duration::from_millis(25)).await;
             let captured = coord
                 .capture
@@ -357,7 +374,7 @@ impl AppCoordinator {
                             if let Some(polished) = polish_with_cloud_llm(
                                 &final_text,
                                 &target_app,
-                                cfg.language_code == "hinglish",
+                                is_hinglish_mode(&cfg.language_code),
                                 &cfg,
                                 &sec,
                             )
@@ -446,14 +463,14 @@ impl AppCoordinator {
 
     pub fn update_secrets(&self, groq: String, openai: String, llm: String) -> Result<UiStateSnapshot, String> {
         let mut next = self.secrets.lock().map(|g| g.clone()).unwrap_or_default();
-        if !groq.is_empty() {
-            next.groq_api_key = groq;
+        if !groq.trim().is_empty() {
+            next.groq_api_key = groq.trim().to_string();
         }
-        if !openai.is_empty() {
-            next.open_ai_api_key = openai;
+        if !openai.trim().is_empty() {
+            next.open_ai_api_key = openai.trim().to_string();
         }
-        if !llm.is_empty() {
-            next.cloud_llm_api_key = llm;
+        if !llm.trim().is_empty() {
+            next.cloud_llm_api_key = llm.trim().to_string();
         }
         save_secrets(&next)?;
         if let Ok(mut guard) = self.secrets.lock() {
@@ -464,83 +481,110 @@ impl AppCoordinator {
         Ok(snap)
     }
 
-    pub fn check_updates(&self) -> UpdateCheckResponse {
-        let current = env!("CARGO_PKG_VERSION").to_string();
-        self.rt.block_on(async {
-            #[derive(serde::Deserialize)]
-            struct RegistryPayload {
-                version: String,
-                dist: Option<DistPayload>,
-            }
-            #[derive(serde::Deserialize)]
-            struct DistPayload {
-                tarball: Option<String>,
-                integrity: Option<String>,
-            }
-
-            let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(8)).build() else {
-                return UpdateCheckResponse {
-                    status: "unavailable".into(),
-                    current_version: current,
-                    latest_version: None,
-                    install_command: None,
-                    message: Some("HTTP client failed".into()),
-                };
-            };
-
-            let Ok(resp) = client.get("https://registry.npmjs.org/voxly/latest").send().await else {
-                return UpdateCheckResponse {
-                    status: "unavailable".into(),
-                    current_version: current,
-                    latest_version: None,
-                    install_command: None,
-                    message: Some("Offline or npm registry unreachable.".into()),
-                };
-            };
-            if !resp.status().is_success() {
-                return UpdateCheckResponse {
-                    status: "unavailable".into(),
-                    current_version: current,
-                    latest_version: None,
-                    install_command: None,
-                    message: Some(format!("Registry returned HTTP {}", resp.status().as_u16())),
-                };
-            }
-            let Ok(payload) = resp.json::<RegistryPayload>().await else {
-                return UpdateCheckResponse {
-                    status: "unavailable".into(),
-                    current_version: current,
-                    latest_version: None,
-                    install_command: None,
-                    message: Some("Invalid registry response.".into()),
-                };
-            };
-
-            if is_newer_version(&payload.version, &current) {
-                let _ = (payload.dist.as_ref().and_then(|d| d.tarball.as_ref()), payload.dist.as_ref().and_then(|d| d.integrity.as_ref()));
-                UpdateCheckResponse {
-                    status: "update_available".into(),
-                    current_version: current,
-                    latest_version: Some(payload.version),
-                    install_command: Some("npm install -g voxly@latest && voxly".into()),
-                    message: None,
-                }
-            } else {
-                UpdateCheckResponse {
-                    status: "up_to_date".into(),
-                    current_version: current,
-                    latest_version: Some(payload.version),
-                    install_command: None,
-                    message: None,
-                }
-            }
-        })
+    pub fn clear_secret(&self, provider: &str) -> Result<UiStateSnapshot, String> {
+        let mut next = self.secrets.lock().map(|g| g.clone()).unwrap_or_default();
+        match provider {
+            "groq" => next.groq_api_key.clear(),
+            "openai" => next.open_ai_api_key.clear(),
+            "cloudLlm" => next.cloud_llm_api_key.clear(),
+            _ => return Err("Unknown API provider".to_string()),
+        }
+        save_secrets(&next)?;
+        if let Ok(mut guard) = self.secrets.lock() {
+            *guard = next;
+        }
+        let snap = self.snapshot();
+        self.emit_snapshot();
+        Ok(snap)
     }
 
-    pub fn install_update(&self, target_version: Option<String>) -> Result<String, String> {
+    pub async fn check_updates_async(&self) -> UpdateCheckResponse {
+        let current = env!("CARGO_PKG_VERSION").to_string();
+
+        #[derive(serde::Deserialize)]
+        struct RegistryPayload {
+            version: String,
+            dist: Option<DistPayload>,
+        }
+        #[derive(serde::Deserialize)]
+        struct DistPayload {
+            tarball: Option<String>,
+            integrity: Option<String>,
+        }
+
+        let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(8)).build() else {
+            return UpdateCheckResponse {
+                status: "unavailable".into(),
+                current_version: current,
+                latest_version: None,
+                install_command: None,
+                message: Some("HTTP client failed".into()),
+            };
+        };
+
+        let Ok(resp) = client.get("https://registry.npmjs.org/voxly/latest").send().await else {
+            return UpdateCheckResponse {
+                status: "unavailable".into(),
+                current_version: current,
+                latest_version: None,
+                install_command: None,
+                message: Some("Offline or npm registry unreachable.".into()),
+            };
+        };
+        if !resp.status().is_success() {
+            return UpdateCheckResponse {
+                status: "unavailable".into(),
+                current_version: current,
+                latest_version: None,
+                install_command: None,
+                message: Some(format!("Registry returned HTTP {}", resp.status().as_u16())),
+            };
+        }
+        let Ok(payload) = resp.json::<RegistryPayload>().await else {
+            return UpdateCheckResponse {
+                status: "unavailable".into(),
+                current_version: current,
+                latest_version: None,
+                install_command: None,
+                message: Some("Invalid registry response.".into()),
+            };
+        };
+
+        if is_newer_version(&payload.version, &current) {
+            let _ = (payload.dist.as_ref().and_then(|d| d.tarball.as_ref()), payload.dist.as_ref().and_then(|d| d.integrity.as_ref()));
+            UpdateCheckResponse {
+                status: "update_available".into(),
+                current_version: current,
+                latest_version: Some(payload.version),
+                install_command: Some("npm install -g voxly@latest && voxly".into()),
+                message: None,
+            }
+        } else {
+            UpdateCheckResponse {
+                status: "up_to_date".into(),
+                current_version: current,
+                latest_version: Some(payload.version),
+                install_command: None,
+                message: None,
+            }
+        }
+    }
+
+    pub async fn install_update_async(&self, target_version: Option<String>) -> Result<String, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let install_dir = exe
+            .parent()
+            .ok_or_else(|| "Missing executable directory".to_string())?
+            .to_path_buf();
+        let probe_file = install_dir.join(format!(".voxly-write-test-{}", std::process::id()));
+        if std::fs::write(&probe_file, b"ok").is_err() {
+            return Err("Install folder is read-only. Update in Terminal/PowerShell: npm install -g voxly@latest && voxly".into());
+        }
+        let _ = std::fs::remove_file(&probe_file);
+
         let latest = match target_version.filter(|s| !s.trim().is_empty()) {
             Some(v) => v,
-            None => match self.check_updates().latest_version {
+            None => match self.check_updates_async().await.latest_version {
                 Some(v) => v,
                 None => return Err("Could not determine latest version from npm registry.".into()),
             },
@@ -551,62 +595,54 @@ impl AppCoordinator {
         );
         let target_key = current_windows_target_key();
 
-        let (staging_dir, install_dir, exe_path) = self.rt.block_on(async {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let manifest_resp = client.get(&manifest_url).send().await.map_err(|e| e.to_string())?;
-            if !manifest_resp.status().is_success() {
-                return Err(format!(
-                    "Release manifest v{} not available yet (HTTP {}). Run: npm install -g voxly@latest",
-                    latest,
-                    manifest_resp.status().as_u16()
-                ));
-            }
-            let manifest: SignedManifest = manifest_resp.json().await.map_err(|e| e.to_string())?;
-            verify_signed_manifest(&manifest, &latest, "voxly")?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let manifest_resp = client.get(&manifest_url).send().await.map_err(|e| e.to_string())?;
+        if !manifest_resp.status().is_success() {
+            return Err(format!(
+                "Release manifest v{} not available yet (HTTP {}). Run: npm install -g voxly@latest",
+                latest,
+                manifest_resp.status().as_u16()
+            ));
+        }
+        let manifest: SignedManifest = manifest_resp.json().await.map_err(|e| e.to_string())?;
+        verify_signed_manifest(&manifest, &latest, "voxly")?;
 
-            let artifact = manifest
-                .artifacts
-                .get(target_key)
-                .ok_or_else(|| format!("No signed Windows artifact found for {}", target_key))?;
+        let artifact = manifest
+            .artifacts
+            .get(target_key)
+            .ok_or_else(|| format!("No signed Windows artifact found for {}", target_key))?;
 
-            let zip_resp = client.get(&artifact.url).send().await.map_err(|e| e.to_string())?;
-            if !zip_resp.status().is_success() {
-                return Err(format!("Failed to download Windows update archive (HTTP {})", zip_resp.status().as_u16()));
-            }
-            let zip_bytes = zip_resp.bytes().await.map_err(|e| e.to_string())?;
-            if zip_bytes.len() as u64 != artifact.size {
-                return Err("Downloaded archive size mismatch against signed manifest.".into());
-            }
-            if !verify_sha256_hex(&zip_bytes, &artifact.sha256) {
-                return Err("Downloaded archive SHA-256 verification failed.".into());
-            }
+        let zip_resp = client.get(&artifact.url).send().await.map_err(|e| e.to_string())?;
+        if !zip_resp.status().is_success() {
+            return Err(format!("Failed to download Windows update archive (HTTP {})", zip_resp.status().as_u16()));
+        }
+        let zip_bytes = zip_resp.bytes().await.map_err(|e| e.to_string())?;
+        if zip_bytes.len() as u64 != artifact.size {
+            return Err("Downloaded archive size mismatch against signed manifest.".into());
+        }
+        if !verify_sha256_hex(&zip_bytes, &artifact.sha256) {
+            return Err("Downloaded archive SHA-256 verification failed.".into());
+        }
 
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let install_dir = exe
-                .parent()
-                .ok_or_else(|| "Missing executable directory".to_string())?
-                .to_path_buf();
-            let staging = std::env::temp_dir().join(format!("voxly-update-{}", latest));
-            let _ = std::fs::remove_dir_all(&staging);
-            std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-            extract_safe_zip_to_dir(&zip_bytes, &artifact.sha256, "Voxly", &staging)?;
-            Ok::<_, String>((staging, install_dir, exe))
-        })?;
+        let staging = std::env::temp_dir().join(format!("voxly-update-{}-{}", latest, std::process::id()));
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        extract_safe_zip_to_dir(&zip_bytes, &artifact.sha256, "Voxly", &staging)?;
 
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let script_path = std::env::temp_dir().join("voxly-swap-update.cmd");
+            let script_path = std::env::temp_dir().join(format!("voxly-swap-update-{}.cmd", std::process::id()));
             let script = format!(
-                "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nxcopy /E /Y /I \"{}\\*\" \"{}\" >nul\r\nif errorlevel 1 exit /b 1\r\nrmdir /S /Q \"{}\"\r\nstart \"\" \"{}\"\r\n",
-                staging_dir.display(),
+                "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nxcopy /E /Y /I \"{}\\*\" \"{}\" >nul\r\nif errorlevel 1 exit /b 1\r\nrmdir /S /Q \"{}\"\r\nstart \"\" \"{}\"\r\ndel /f /q \"%~f0\" >nul 2>&1\r\n",
+                staging.display(),
                 install_dir.display(),
-                staging_dir.display(),
-                exe_path.display()
+                staging.display(),
+                exe.display()
             );
             std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
             std::process::Command::new("cmd.exe")
@@ -621,7 +657,7 @@ impl AppCoordinator {
         }
         #[cfg(not(windows))]
         {
-            let _ = (staging_dir, install_dir, exe_path);
+            let _ = (staging, install_dir, exe);
         }
 
         Ok(format!("Verified Ed25519 + SHA-256 for v{}. Restarting...", latest))

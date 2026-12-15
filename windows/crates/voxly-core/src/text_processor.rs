@@ -148,6 +148,10 @@ pub fn is_allowed_endpoint_url(raw_url: &str) -> bool {
     scheme == "http" && matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "::1")
 }
 
+pub fn is_hinglish_mode(language_code: &str) -> bool {
+    matches!(language_code.trim(), "hinglish" | "hi-Latn")
+}
+
 pub fn process_local_pipeline(
     raw_text: &str,
     language_code: &str,
@@ -168,7 +172,7 @@ pub fn process_local_pipeline(
         return snippet.replacement.clone();
     }
 
-    let is_hinglish = language_code == "hinglish";
+    let is_hinglish = is_hinglish_mode(language_code);
     let mut working = if is_hinglish {
         transliterate_devanagari_to_hinglish(trimmed)
     } else {

@@ -1,4 +1,4 @@
-const FALLBACK_VERSION = "1.1.0";
+const FALLBACK_VERSION = "1.1.1";
 const RELEASES_BASE = "https://github.com/pankaj-q/Voxly/releases";
 
 async function detectVisitorPlatform() {

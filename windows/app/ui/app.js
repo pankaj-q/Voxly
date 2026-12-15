@@ -97,7 +97,7 @@ function renderSnapshot(snap) {
   document.getElementById("homeRestoreClipboard").checked = Boolean(cfg.restoreClipboard);
 
   document.getElementById("backendSelect").value = cfg.backend;
-  document.getElementById("languageSelect").value = cfg.languageCode;
+  document.getElementById("languageSelect").value = cfg.languageCode === "hi-Latn" ? "hinglish" : cfg.languageCode;
   document.getElementById("cleanupSelect").value = cfg.cleanupMode;
   document.getElementById("cloudLlmModelInput").value = cfg.cloudLlmModel || "";
   document.getElementById("cloudLlmUrlInput").value = cfg.cloudLlmBaseUrl || "";
@@ -113,9 +113,9 @@ function renderSnapshot(snap) {
   }
   micSelect.value = cfg.selectedMicName || "default";
 
-  setKeyStatus("groqKeyStatus", snap.hasGroqKey);
-  setKeyStatus("openAiKeyStatus", snap.hasOpenAiKey);
-  setKeyStatus("cloudLlmKeyStatus", snap.hasCloudLlmKey);
+  setKeyStatus("groqKeyStatus", "clearGroqBtn", snap.hasGroqKey);
+  setKeyStatus("openAiKeyStatus", "clearOpenAiBtn", snap.hasOpenAiKey);
+  setKeyStatus("cloudLlmKeyStatus", "clearCloudLlmBtn", snap.hasCloudLlmKey);
 
   document.getElementById("hotkeyPresetSelect").value = cfg.hotkeyPreset;
   document.getElementById("triggerModeSelect").value = cfg.triggerMode;
@@ -130,10 +130,14 @@ function renderSnapshot(snap) {
   renderDictionary(cfg.dictionaryEntries || []);
 }
 
-function setKeyStatus(id, isSaved) {
+function setKeyStatus(id, clearBtnId, isSaved) {
   const el = document.getElementById(id);
   el.textContent = isSaved ? "Saved in DPAPI" : "Not set";
   el.classList.toggle("saved", Boolean(isSaved));
+  const btn = document.getElementById(clearBtnId);
+  if (btn) {
+    btn.classList.toggle("hidden", !isSaved);
+  }
 }
 
 function renderHistory(history) {
@@ -292,6 +296,24 @@ function bindEvents() {
     } catch (err) {
       showError(String(err));
     }
+  });
+
+  [
+    ["clearGroqBtn", "groq", "Groq API key cleared"],
+    ["clearOpenAiBtn", "openai", "OpenAI API key cleared"],
+    ["clearCloudLlmBtn", "cloudLlm", "Cloud LLM key cleared"]
+  ].forEach(([btnId, provider, msg]) => {
+    const el = document.getElementById(btnId);
+    if (!el) return;
+    el.addEventListener("click", async () => {
+      try {
+        const snap = await invoke("clear_secret", { provider });
+        renderSnapshot(snap);
+        showToast(msg);
+      } catch (err) {
+        showError(String(err));
+      }
+    });
   });
 
   document.getElementById("addDictBtn").addEventListener("click", async () => {

@@ -9,7 +9,19 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State, WindowEvent};
 use voxly_core::models::AppConfig;
+use voxly_win32::acquire_single_instance_or_focus;
 use voxly_win32::sounds::play_cue_by_name;
+
+fn maybe_play_ui_cue(coord: &AppCoordinator, cue: &str) {
+    let enabled = coord
+        .config
+        .lock()
+        .map(|g| g.ui_sound_effects_enabled)
+        .unwrap_or(true);
+    if enabled {
+        play_cue_by_name(cue);
+    }
+}
 
 #[tauri::command]
 fn get_state(coord: State<'_, Arc<AppCoordinator>>) -> UiStateSnapshot {
@@ -18,7 +30,7 @@ fn get_state(coord: State<'_, Arc<AppCoordinator>>) -> UiStateSnapshot {
 
 #[tauri::command]
 fn save_config(coord: State<'_, Arc<AppCoordinator>>, config: AppConfig) -> Result<UiStateSnapshot, String> {
-    play_cue_by_name("kenney:toggle_001");
+    maybe_play_ui_cue(&coord, "kenney:toggle_001");
     coord.update_config(config)
 }
 
@@ -29,13 +41,22 @@ fn save_secrets(
     open_ai_api_key: String,
     cloud_llm_api_key: String,
 ) -> Result<UiStateSnapshot, String> {
-    play_cue_by_name("kenney:confirmation_002");
+    maybe_play_ui_cue(&coord, "kenney:confirmation_002");
     coord.update_secrets(groq_api_key, open_ai_api_key, cloud_llm_api_key)
 }
 
 #[tauri::command]
+fn clear_secret(
+    coord: State<'_, Arc<AppCoordinator>>,
+    provider: String,
+) -> Result<UiStateSnapshot, String> {
+    maybe_play_ui_cue(&coord, "kenney:toggle_001");
+    coord.clear_secret(&provider)
+}
+
+#[tauri::command]
 fn toggle_recording(coord: State<'_, Arc<AppCoordinator>>) -> UiStateSnapshot {
-    play_cue_by_name("kenney:click_004");
+    maybe_play_ui_cue(&coord, "kenney:click_004");
     coord.toggle_manual_recording();
     coord.snapshot()
 }
@@ -53,20 +74,24 @@ fn preview_sound(sound_name: String) {
 }
 
 #[tauri::command]
-fn check_updates(coord: State<'_, Arc<AppCoordinator>>) -> UpdateCheckResponse {
-    coord.check_updates()
+async fn check_updates(coord: State<'_, Arc<AppCoordinator>>) -> Result<UpdateCheckResponse, String> {
+    Ok(coord.check_updates_async().await)
 }
 
 #[tauri::command]
-fn install_update(
+async fn install_update(
     coord: State<'_, Arc<AppCoordinator>>,
     version: Option<String>,
 ) -> Result<String, String> {
-    play_cue_by_name("kenney:confirmation_002");
-    coord.install_update(version)
+    maybe_play_ui_cue(&coord, "kenney:confirmation_002");
+    coord.install_update_async(version).await
 }
 
 fn main() {
+    if !acquire_single_instance_or_focus() {
+        return;
+    }
+
     tauri::Builder::default()
         .setup(|app| {
             let coord = AppCoordinator::new(app.handle().clone());
@@ -124,6 +149,7 @@ fn main() {
             get_state,
             save_config,
             save_secrets,
+            clear_secret,
             toggle_recording,
             clear_history,
             preview_sound,

@@ -393,10 +393,22 @@ export async function installAppBundle({ targetDir, force = false } = {}) {
   let expectedSha256 = null;
 
   if (process.platform === "darwin" && fs.existsSync(tarballPath)) {
+    if (manifest?.schemaVersion === 2 && manifest?.signature) {
+      verifySignedManifest(manifest, {
+        expectedVersion: pkg.version,
+        expectedPackageName: pkg.name,
+      });
+    }
     archivePath = tarballPath;
     expectedSha256 =
       manifest?.tarballSha256 || manifest?.artifacts?.[targetKey]?.sha256 || null;
   } else if (process.platform === "win32" && fs.existsSync(winZipPath)) {
+    if (manifest?.schemaVersion === 2 && manifest?.signature) {
+      verifySignedManifest(manifest, {
+        expectedVersion: pkg.version,
+        expectedPackageName: pkg.name,
+      });
+    }
     archivePath = winZipPath;
     expectedSha256 = manifest?.artifacts?.[targetKey]?.sha256 || null;
   } else {

@@ -7,7 +7,12 @@ use std::time::Duration;
 use voxly_audio::dsp::{encode_wav_16khz_mono, has_active_speech, normalize_speech_audio};
 use voxly_core::models::{local_models_dir, AppConfig, TranscriptionBackend};
 use voxly_core::secrets::ApiSecrets;
-use voxly_core::text_processor::{is_allowed_endpoint_url, validate_polished_transcript};
+use voxly_core::text_processor::{
+    is_allowed_endpoint_url, is_hinglish_mode, validate_polished_transcript,
+};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub fn contains_arabic_script(text: &str) -> bool {
     text.chars().any(|c| {
@@ -78,13 +83,14 @@ async fn transcribe_cloud_with_hindi_guard(
     model: &str,
     language_code: &str,
 ) -> Result<String, String> {
-    let api_lang = if language_code == "auto" || language_code == "hinglish" {
+    let is_auto_or_hinglish = language_code == "auto" || is_hinglish_mode(language_code);
+    let api_lang = if is_auto_or_hinglish {
         None
     } else {
         Some(language_code)
     };
     let primary = call_whisper_api(wav_bytes, endpoint, api_key, model, api_lang).await?;
-    if (language_code == "auto" || language_code == "hinglish") && contains_arabic_script(&primary) {
+    if is_auto_or_hinglish && contains_arabic_script(&primary) {
         let forced = call_whisper_api(wav_bytes, endpoint, api_key, model, Some("hi")).await?;
         if !forced.is_empty() && !contains_arabic_script(&forced) {
             return Ok(forced);
@@ -154,12 +160,16 @@ async fn transcribe_windows_speech(wav_bytes: &[u8], language_code: &str) -> Res
         fs::write(&tmp_path, &wav_copy).map_err(|e| e.to_string())?;
 
         // Pass file path safely via environment variable (zero command string interpolation)
-        let culture = match lang.as_str() {
-            "hi" | "hinglish" => "en-IN",
-            "es" => "es-ES",
-            "fr" => "fr-FR",
-            "de" => "de-DE",
-            _ => "en-US",
+        let culture = if is_hinglish_mode(&lang) || lang == "hi" {
+            "en-IN"
+        } else {
+            match lang.as_str() {
+                "es" => "es-ES",
+                "fr" => "fr-FR",
+                "de" => "de-DE",
+                "ja" => "ja-JP",
+                _ => "en-US",
+            }
         };
         let ps_script = r#"
 Add-Type -AssemblyName System.Speech
@@ -178,18 +188,23 @@ $rec.Dispose()
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Write-Output $out.Trim()
 "#;
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
             .env("VOXLY_WAV_PATH", &tmp_path)
-            .env("VOXLY_SPEECH_CULTURE", culture)
-            .output();
+            .env("VOXLY_SPEECH_CULTURE", culture);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output();
         let _ = fs::remove_file(&tmp_path);
 
         let output = out.map_err(|e| format!("Windows Speech failed to launch: {}", e))?;
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
-                "Windows Speech unavailable ({}). Switch to Groq/OpenAI or install Windows speech pack.",
+                "Windows Speech unavailable ({}). Open Engine & Models to switch to Groq/OpenAI or enable Windows Speech.",
                 err.trim()
             ));
         }
@@ -211,7 +226,7 @@ async fn transcribe_local_whisper_cli(wav_bytes: &[u8], language_code: &str) -> 
     }
 
     let wav_copy = wav_bytes.to_vec();
-    let lang = if language_code == "auto" || language_code == "hinglish" {
+    let lang = if language_code == "auto" || is_hinglish_mode(language_code) {
         "auto".to_string()
     } else {
         language_code.to_string()
@@ -220,15 +235,20 @@ async fn transcribe_local_whisper_cli(wav_bytes: &[u8], language_code: &str) -> 
     tokio::task::spawn_blocking(move || {
         let tmp_path = std::env::temp_dir().join(format!("voxly-w-{}.wav", uuid::Uuid::new_v4()));
         fs::write(&tmp_path, &wav_copy).map_err(|e| e.to_string())?;
-        let out = Command::new(&exe)
-            .arg("-m")
+        let mut cmd = Command::new(&exe);
+        cmd.arg("-m")
             .arg(&model)
             .arg("-f")
             .arg(&tmp_path)
             .arg("-l")
             .arg(&lang)
-            .arg("-nt")
-            .output();
+            .arg("-nt");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output();
         let _ = fs::remove_file(&tmp_path);
         let output = out.map_err(|e| e.to_string())?;
         if !output.status.success() {
@@ -240,6 +260,21 @@ async fn transcribe_local_whisper_cli(wav_bytes: &[u8], language_code: &str) -> 
     .map_err(|e| e.to_string())?
 }
 
+fn resolve_cloud_llm_key<'a>(endpoint: &str, secrets: &'a ApiSecrets) -> &'a str {
+    let custom = secrets.cloud_llm_api_key.trim();
+    if !custom.is_empty() {
+        return custom;
+    }
+    let lower = endpoint.to_ascii_lowercase();
+    if lower.contains("api.groq.com") {
+        return secrets.groq_api_key.trim();
+    }
+    if lower.contains("api.openai.com") {
+        return secrets.open_ai_api_key.trim();
+    }
+    ""
+}
+
 pub async fn polish_with_cloud_llm(
     text: &str,
     target_app_name: &str,
@@ -247,8 +282,8 @@ pub async fn polish_with_cloud_llm(
     config: &AppConfig,
     secrets: &ApiSecrets,
 ) -> Option<String> {
-    let key = secrets.cloud_llm_api_key.trim();
     let endpoint = config.cloud_llm_base_url.trim();
+    let key = resolve_cloud_llm_key(endpoint, secrets);
     if key.is_empty() || !is_allowed_endpoint_url(endpoint) {
         return None;
     }

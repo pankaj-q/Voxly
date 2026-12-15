@@ -1,6 +1,6 @@
 {
   "name": "voxly",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Native macOS & Windows voice-to-text assistant inspired by Wispr Flow (Local Whisper + System Speech + Hinglish)",
   "license": "MIT",
   "type": "module",
