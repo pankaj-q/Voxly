@@ -189,6 +189,19 @@ pub fn extract_safe_zip_to_dir(
     allowed_root: &str,
     dest_dir: &std::path::Path,
 ) -> Result<(), String> {
+    extract_safe_zip_filtered(zip_bytes, expected_sha256, allowed_root, dest_dir, |_| true)
+}
+
+pub fn extract_safe_zip_filtered<F>(
+    zip_bytes: &[u8],
+    expected_sha256: &str,
+    allowed_root: &str,
+    dest_dir: &std::path::Path,
+    mut keep_rel: F,
+) -> Result<(), String>
+where
+    F: FnMut(&str) -> bool,
+{
     validate_safe_zip_bytes(zip_bytes, expected_sha256, allowed_root)?;
     let reader = std::io::Cursor::new(zip_bytes);
     let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
@@ -198,7 +211,7 @@ pub fn extract_safe_zip_to_dir(
         let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
         let normalized = entry.name().replace('\\', "/");
         let rel = normalized.strip_prefix(&strip_prefix).unwrap_or(&normalized);
-        if rel.is_empty() {
+        if rel.is_empty() || !keep_rel(rel) {
             continue;
         }
         let target = dest_dir.join(rel);

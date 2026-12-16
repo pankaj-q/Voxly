@@ -1,10 +1,9 @@
 use serde::Serialize;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
 use std::time::Duration;
 use voxly_core::models::{find_whisper_model, local_models_dir, whisper_model_catalog, WhisperModelInfo};
-use voxly_core::updater::{is_safe_zip_entry, verify_sha256_hex};
+use voxly_core::updater::extract_safe_zip_filtered;
 
 const WHISPER_X64_URL: &str =
     "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
@@ -105,10 +104,13 @@ where
             return Err(format!("Runtime download HTTP {}", resp.status().as_u16()));
         }
         let zip_bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        if !verify_sha256_hex(&zip_bytes, expected_sha) {
-            return Err("Whisper runtime archive SHA-256 verification failed.".to_string());
+        extract_safe_zip_filtered(&zip_bytes, expected_sha, "Release", &models_dir, |rel| {
+            let lower = rel.to_ascii_lowercase();
+            !rel.contains('/') && (lower == "whisper-cli.exe" || lower.ends_with(".dll"))
+        })?;
+        if !whisper_cli_path().exists() {
+            return Err("Whisper runtime archive missing whisper-cli.exe".to_string());
         }
-        extract_whisper_runtime(&zip_bytes, &models_dir)?;
     }
 
     let info = find_whisper_model(model_id);
@@ -156,35 +158,5 @@ where
 
     fs::rename(&tmp_path, &dest).map_err(|e| e.to_string())?;
     on_progress(1.0, format!("{} ready", info.short_label));
-    Ok(())
-}
-
-fn extract_whisper_runtime(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
-    let reader = std::io::Cursor::new(zip_bytes);
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
-    for idx in 0..archive.len() {
-        let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
-        if entry.is_symlink() || !is_safe_zip_entry(entry.name(), "Release") {
-            return Err(format!("Unsafe runtime archive entry: {}", entry.name()));
-        }
-        let normalized = entry.name().replace('\\', "/");
-        let Some(rel) = normalized.strip_prefix("Release/") else {
-            continue;
-        };
-        if rel.is_empty() || entry.is_dir() || rel.contains('/') {
-            continue;
-        }
-        // Only keep whisper-cli.exe and runtime .dll files needed beside it
-        let lower = rel.to_ascii_lowercase();
-        if lower != "whisper-cli.exe" && !lower.ends_with(".dll") {
-            continue;
-        }
-        let target = dest_dir.join(rel);
-        let mut out = fs::File::create(&target).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-    }
-    if !dest_dir.join("whisper-cli.exe").exists() {
-        return Err("Whisper runtime archive missing whisper-cli.exe".to_string());
-    }
     Ok(())
 }
