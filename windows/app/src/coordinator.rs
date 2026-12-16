@@ -1,3 +1,7 @@
+use crate::model_manager::{
+    delete_model as delete_local_model, ensure_whisper_cli_and_model, list_models_status,
+    DownloadStatus, WhisperModelEntry,
+};
 use crate::transcription::{polish_with_cloud_llm, transcribe_samples};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +20,7 @@ use voxly_core::updater::{
 use voxly_win32::hotkeys::{HotkeyAction, HotkeyManager};
 use voxly_win32::hud::{FloatingHud, HudPhase};
 use voxly_win32::paster::{frontmost_app_name, insert_text_at_cursor};
+use voxly_win32::permissions::{check_microphone_privacy_allowed, WindowsPermissionsStatus};
 use voxly_win32::sounds::play_cue_by_name;
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,6 +36,9 @@ pub struct UiStateSnapshot {
     pub microphones: Vec<String>,
     pub total_words: usize,
     pub estimated_minutes_saved: f64,
+    pub models: Vec<WhisperModelEntry>,
+    pub download_status: DownloadStatus,
+    pub permissions: WindowsPermissionsStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +65,7 @@ pub struct AppCoordinator {
     chunk_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     last_error: Mutex<Option<String>>,
     phase_label: Mutex<String>,
+    download_status: Mutex<DownloadStatus>,
 }
 
 impl AppCoordinator {
@@ -78,6 +87,11 @@ impl AppCoordinator {
             chunk_worker: Mutex::new(None),
             last_error: Mutex::new(None),
             phase_label: Mutex::new("idle".to_string()),
+            download_status: Mutex::new(DownloadStatus {
+                active_model_id: None,
+                progress: 0.0,
+                stage_label: String::new(),
+            }),
         });
 
         let cfg = coordinator.config.lock().map(|g| g.clone()).unwrap_or_default();
@@ -103,6 +117,27 @@ impl AppCoordinator {
         let w = total_words as f64;
         let saved = ((w / 40.0) - (w / 140.0)).max(0.0);
 
+        let mics = AudioCapture::list_input_devices();
+        let has_mics = mics.len() > 1;
+        let hook_ok = self
+            .hotkeys
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|h| h.is_active()))
+            .unwrap_or(false);
+        let exe_path = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "Voxly.exe".to_string());
+        let dl_status = self
+            .download_status
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(DownloadStatus {
+                active_model_id: None,
+                progress: 0.0,
+                stage_label: String::new(),
+            });
+
         UiStateSnapshot {
             version: env!("CARGO_PKG_VERSION").to_string(),
             phase,
@@ -110,9 +145,18 @@ impl AppCoordinator {
             has_groq_key: !sec.groq_api_key.trim().is_empty(),
             has_open_ai_key: !sec.open_ai_api_key.trim().is_empty(),
             has_cloud_llm_key: !sec.cloud_llm_api_key.trim().is_empty(),
-            microphones: AudioCapture::list_input_devices(),
+            microphones: mics,
             total_words,
             estimated_minutes_saved: saved,
+            models: list_models_status(),
+            download_status: dl_status,
+            permissions: WindowsPermissionsStatus {
+                microphone_allowed: check_microphone_privacy_allowed(has_mics),
+                hotkey_hook_active: hook_ok,
+                clipboard_ready: true,
+                running_exe_path: exe_path,
+                speech_pack_note: "Optional — only needed when using Windows Speech (Built-in).".to_string(),
+            },
             config: cfg,
         }
     }
@@ -496,6 +540,75 @@ impl AppCoordinator {
         let snap = self.snapshot();
         self.emit_snapshot();
         Ok(snap)
+    }
+
+    pub fn select_model(&self, model_id: String) -> Result<UiStateSnapshot, String> {
+        let mut next = self.config.lock().map(|g| g.clone()).unwrap_or_default();
+        next.whisper_model = model_id;
+        self.update_config(next)
+    }
+
+    pub async fn download_model_async(self: &Arc<Self>, model_id: String) -> Result<UiStateSnapshot, String> {
+        let _ = self.select_model(model_id.clone());
+        if let Ok(mut dl) = self.download_status.lock() {
+            dl.active_model_id = Some(model_id.clone());
+            dl.progress = 0.02;
+            dl.stage_label = "Preparing model download…".to_string();
+        }
+        self.emit_snapshot();
+
+        let coord = Arc::clone(self);
+        let res = ensure_whisper_cli_and_model(&model_id, |progress, label| {
+            if let Ok(mut dl) = coord.download_status.lock() {
+                dl.active_model_id = Some(model_id.clone());
+                dl.progress = progress;
+                dl.stage_label = label;
+            }
+            coord.emit_snapshot();
+        })
+        .await;
+
+        if let Ok(mut dl) = self.download_status.lock() {
+            dl.active_model_id = None;
+            dl.progress = 0.0;
+            dl.stage_label.clear();
+        }
+        if let Err(err) = res {
+            if let Ok(mut e) = self.last_error.lock() {
+                *e = Some(err.clone());
+            }
+            self.emit_snapshot();
+            return Err(err);
+        }
+        let snap = self.snapshot();
+        self.emit_snapshot();
+        Ok(snap)
+    }
+
+    pub fn delete_model_entry(&self, model_id: &str) -> Result<UiStateSnapshot, String> {
+        delete_local_model(model_id)?;
+        let snap = self.snapshot();
+        self.emit_snapshot();
+        Ok(snap)
+    }
+
+    pub fn restart_hotkey_hook(self: &Arc<Self>) -> UiStateSnapshot {
+        let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
+        if let Ok(mut guard) = self.hotkeys.lock() {
+            if let Some(old) = guard.take() {
+                old.stop();
+            }
+            let coord_weak = Arc::downgrade(self);
+            let hk = HotkeyManager::start(cfg.hotkey_preset, cfg.trigger_mode, move |action| {
+                if let Some(coord) = coord_weak.upgrade() {
+                    coord.handle_hotkey_action(action);
+                }
+            });
+            *guard = Some(hk);
+        }
+        let snap = self.snapshot();
+        self.emit_snapshot();
+        snap
     }
 
     pub async fn check_updates_async(&self) -> UpdateCheckResponse {

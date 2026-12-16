@@ -40,12 +40,99 @@ pub enum HotkeyPreset {
     CtrlSpace,
     AltSpace,
     F9,
+    F8,
 }
 
 impl Default for HotkeyPreset {
     fn default() -> Self {
-        Self::RightAlt
+        Self::CtrlSpace
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperModelInfo {
+    pub id: String,
+    pub display_name: String,
+    pub short_label: String,
+    pub filename: String,
+    pub download_url: String,
+    pub size_label: String,
+    pub description: String,
+    pub is_multilingual: bool,
+}
+
+pub fn whisper_model_catalog() -> Vec<WhisperModelInfo> {
+    vec![
+        WhisperModelInfo {
+            id: "tiny.en".into(),
+            display_name: "Tiny English (~75 MB)".into(),
+            short_label: "Tiny.en".into(),
+            filename: "ggml-tiny.en.bin".into(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin".into(),
+            size_label: "~75 MB".into(),
+            description: "Fastest download & startup. Good for quick English notes.".into(),
+            is_multilingual: false,
+        },
+        WhisperModelInfo {
+            id: "base.en".into(),
+            display_name: "Base English (~145 MB)".into(),
+            short_label: "Base.en".into(),
+            filename: "ggml-base.en.bin".into(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin".into(),
+            size_label: "~145 MB".into(),
+            description: "Very fast with solid everyday English accuracy.".into(),
+            is_multilingual: false,
+        },
+        WhisperModelInfo {
+            id: "base".into(),
+            display_name: "Base Multilingual (~145 MB)".into(),
+            short_label: "Base Multi".into(),
+            filename: "ggml-base.bin".into(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin".into(),
+            size_label: "~145 MB".into(),
+            description: "Fast multilingual model (English, Hindi/Hinglish, 99 languages).".into(),
+            is_multilingual: true,
+        },
+        WhisperModelInfo {
+            id: "small.en".into(),
+            display_name: "Small English (~480 MB)".into(),
+            short_label: "Small.en".into(),
+            filename: "ggml-small.en.bin".into(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin".into(),
+            size_label: "~480 MB".into(),
+            description: "Great balance of speed and technical English accuracy.".into(),
+            is_multilingual: false,
+        },
+        WhisperModelInfo {
+            id: "small".into(),
+            display_name: "Small Multilingual (~480 MB)".into(),
+            short_label: "Small Multi".into(),
+            filename: "ggml-small.bin".into(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin".into(),
+            size_label: "~480 MB".into(),
+            description: "High accuracy multilingual model (great for Hinglish & mixed accents).".into(),
+            is_multilingual: true,
+        },
+        WhisperModelInfo {
+            id: "large-v3-turbo".into(),
+            display_name: "Large v3 Turbo (~1.5 GB)".into(),
+            short_label: "Large-v3-Turbo".into(),
+            filename: "ggml-large-v3-turbo.bin".into(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin".into(),
+            size_label: "~1.5 GB".into(),
+            description: "Flagship Whisper Large v3 Turbo — best accuracy & multilingual quality.".into(),
+            is_multilingual: true,
+        },
+    ]
+}
+
+pub fn find_whisper_model(id: &str) -> WhisperModelInfo {
+    let catalog = whisper_model_catalog();
+    catalog
+        .into_iter()
+        .find(|m| m.id == id)
+        .unwrap_or_else(|| whisper_model_catalog().into_iter().nth(3).unwrap())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,10 +185,16 @@ pub struct TranscriptRecord {
     pub timestamp_unix: i64,
 }
 
+fn default_whisper_model() -> String {
+    "small.en".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub backend: TranscriptionBackend,
+    #[serde(default = "default_whisper_model")]
+    pub whisper_model: String,
     pub cleanup_mode: CleanupMode,
     pub hotkey_preset: HotkeyPreset,
     pub trigger_mode: RecordingTriggerMode,
@@ -128,8 +221,9 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             backend: TranscriptionBackend::default(),
+            whisper_model: default_whisper_model(),
             cleanup_mode: CleanupMode::RulesOnly,
-            hotkey_preset: HotkeyPreset::RightAlt,
+            hotkey_preset: HotkeyPreset::default(),
             trigger_mode: RecordingTriggerMode::HoldAndDoubleTap,
             language_code: "en".to_string(),
             selected_mic_name: "default".to_string(),

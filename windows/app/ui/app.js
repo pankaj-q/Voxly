@@ -11,25 +11,28 @@ const SOUND_PRESETS = [
   { id: "none", label: "Silent (Off)" }
 ];
 
-const HOTKEY_LABELS = {
+const HOTKEY_SHORT = {
+  ctrlSpace: "Ctrl + Space",
   rightAlt: "Right Alt",
   rightCtrl: "Right Ctrl",
-  ctrlSpace: "Ctrl + Space",
   altSpace: "Alt + Space",
-  f9: "F9"
+  f9: "F9",
+  f8: "F8"
 };
 
-const TRIGGER_LABELS = {
-  holdAndDoubleTap: "Hold & Double-Tap",
-  holdOnly: "Hold Only",
-  toggleTap: "Toggle Tap"
+const BACKEND_SUBTITLES = {
+  localWhisper: "Private, offline local Whisper inference via whisper.cpp on Windows.",
+  windowsSpeech: "Built-in Windows speech recognition (requires Windows Speech pack, no model download).",
+  groq: "Ultra-fast cloud Whisper Large-v3-Turbo (~200ms latency) using your Groq API key.",
+  openAI: "OpenAI cloud transcription (gpt-4o-mini-transcribe) using your OpenAI API key."
 };
 
 let currentSnapshot = null;
 let latestAvailableVersion = null;
+let historySearchQuery = "";
 
 function invoke(cmd, args = {}) {
-  if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+  if (window.__TAURI__?.core?.invoke) {
     return window.__TAURI__.core.invoke(cmd, args);
   }
   return Promise.reject(new Error("Tauri IPC unavailable"));
@@ -39,7 +42,7 @@ function showToast(msg) {
   const el = document.getElementById("toastBanner");
   el.textContent = msg;
   el.classList.remove("hidden");
-  setTimeout(() => el.classList.add("hidden"), 3200);
+  setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
 function showError(msg) {
@@ -63,45 +66,336 @@ function populateSoundDropdown(selectEl, currentVal) {
   selectEl.value = currentVal || "kenney:click_004";
 }
 
+function renderSidebarStatus(snap) {
+  const cfg = snap.config;
+  const dot = document.getElementById("modelStatusDot");
+  const txt = document.getElementById("modelStatusText");
+  const progWrap = document.getElementById("sidebarProgressWrap");
+  const progBar = document.getElementById("sidebarProgressBar");
+
+  dot.className = "status-dot";
+  progWrap.classList.add("hidden");
+
+  if (snap.downloadStatus?.activeModelId) {
+    dot.classList.add("blue");
+    txt.textContent = snap.downloadStatus.stageLabel || "Downloading model…";
+    progWrap.classList.remove("hidden");
+    progBar.style.width = `${Math.round((snap.downloadStatus.progress || 0) * 100)}%`;
+  } else if (cfg.backend === "localWhisper") {
+    const selected = (snap.models || []).find((m) => m.id === cfg.whisperModel);
+    if (selected && selected.downloaded) {
+      txt.textContent = `${selected.shortLabel} ready`;
+    } else {
+      dot.classList.add("orange");
+      txt.textContent = "Model not downloaded";
+    }
+  } else if (cfg.backend === "windowsSpeech") {
+    dot.classList.add("blue");
+    txt.textContent = "Windows Speech";
+  } else if (cfg.backend === "groq") {
+    if (!snap.hasGroqKey) dot.classList.add("orange");
+    txt.textContent = snap.hasGroqKey ? "Groq Whisper ready" : "Groq key needed";
+  } else if (cfg.backend === "openAI") {
+    if (!snap.hasOpenAiKey) dot.classList.add("orange");
+    txt.textContent = snap.hasOpenAiKey ? "OpenAI Whisper ready" : "OpenAI key needed";
+  }
+
+  document.getElementById("sidebarHotkeyLabel").textContent = `Hotkey: ${HOTKEY_SHORT[cfg.hotkeyPreset] || cfg.hotkeyPreset}`;
+}
+
+function renderModels(snap) {
+  const cfg = snap.config;
+  const container = document.getElementById("modelRowsList");
+  container.innerHTML = "";
+  const activeDl = snap.downloadStatus?.activeModelId;
+
+  for (const m of snap.models || []) {
+    const isSelected = cfg.whisperModel === m.id;
+    const isDownloading = activeDl === m.id;
+
+    const row = document.createElement("div");
+    row.className = "card model-row";
+    row.addEventListener("click", async (e) => {
+      if (e.target.closest("button")) return;
+      const next = structuredClone(currentSnapshot.config);
+      next.whisperModel = m.id;
+      await autoSaveConfig(next);
+    });
+
+    const left = document.createElement("div");
+    left.className = "model-left";
+    const radio = document.createElement("span");
+    radio.className = `radio-dot${isSelected ? " checked" : ""}`;
+
+    const info = document.createElement("div");
+    const titleRow = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = m.displayName;
+    titleRow.appendChild(title);
+
+    if (m.downloaded) {
+      const b1 = document.createElement("span");
+      b1.className = "pill-badge green";
+      b1.textContent = "Downloaded";
+      titleRow.appendChild(b1);
+    }
+    if (m.downloaded && isSelected) {
+      const b2 = document.createElement("span");
+      b2.className = "pill-badge blue";
+      b2.textContent = "Active";
+      titleRow.appendChild(b2);
+    }
+
+    const sub = document.createElement("div");
+    sub.className = "muted";
+    sub.textContent = m.description;
+    info.appendChild(titleRow);
+    info.appendChild(sub);
+
+    left.appendChild(radio);
+    left.appendChild(info);
+
+    const actions = document.createElement("div");
+    actions.className = "btn-row";
+    if (isDownloading) {
+      const pct = Math.round((snap.downloadStatus.progress || 0) * 100);
+      const lbl = document.createElement("span");
+      lbl.className = "muted";
+      lbl.textContent = `${pct}%`;
+      actions.appendChild(lbl);
+    } else if (m.downloaded) {
+      if (!isSelected) {
+        const useBtn = document.createElement("button");
+        useBtn.type = "button";
+        useBtn.className = "btn btn-subtle btn-sm";
+        useBtn.textContent = "Load";
+        useBtn.addEventListener("click", async () => {
+          renderSnapshot(await invoke("select_model", { modelId: m.id }));
+        });
+        actions.appendChild(useBtn);
+      }
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-subtle btn-sm";
+      delBtn.textContent = "🗑";
+      delBtn.title = "Delete downloaded model";
+      delBtn.addEventListener("click", async () => {
+        renderSnapshot(await invoke("delete_model", { modelId: m.id }));
+        showToast(`Removed ${m.shortLabel}`);
+      });
+      actions.appendChild(delBtn);
+    } else {
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "btn btn-blue btn-sm";
+      dlBtn.textContent = "Download";
+      dlBtn.disabled = Boolean(activeDl);
+      dlBtn.addEventListener("click", async () => {
+        try {
+          const updated = await invoke("download_model", { modelId: m.id });
+          renderSnapshot(updated);
+          showToast(`${m.shortLabel} downloaded & ready`);
+        } catch (err) {
+          showError(String(err));
+        }
+      });
+      actions.appendChild(dlBtn);
+    }
+
+    row.appendChild(left);
+    row.appendChild(actions);
+    container.appendChild(row);
+  }
+}
+
+function renderHistory(snap) {
+  const list = document.getElementById("historyList");
+  const history = snap.config.history || [];
+  document.getElementById("clearHistoryBtn").classList.toggle("hidden", history.length === 0);
+
+  const q = historySearchQuery.trim().toLowerCase();
+  const filtered = history.filter(
+    (h) =>
+      !q ||
+      (h.finalText || "").toLowerCase().includes(q) ||
+      (h.targetAppName || "").toLowerCase().includes(q)
+  );
+
+  if (!filtered.length) {
+    const empty = document.createElement("div");
+    empty.className = "card";
+    empty.innerHTML = `<p class="muted">${history.length ? "No matching transcripts." : `No dictations yet — hold ${HOTKEY_SHORT[snap.config.hotkeyPreset] || snap.config.hotkeyPreset} anywhere to try!`}</p>`;
+    list.innerHTML = "";
+    list.appendChild(empty);
+    return;
+  }
+
+  list.innerHTML = "";
+  for (const item of filtered.slice(0, 40)) {
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const top = document.createElement("div");
+    top.className = "row-between";
+    const meta = document.createElement("div");
+    meta.className = "muted";
+    const dt = new Date((item.timestampUnix || 0) * 1000).toLocaleTimeString();
+    meta.textContent = `${item.targetAppName || "App"} • ${item.durationSeconds.toFixed(1)}s • ${item.wordCount || 0} words • ${dt}`;
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-subtle btn-xs";
+    copyBtn.textContent = "Copy";
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(item.finalText || item.rawText || "");
+        copyBtn.textContent = "Copied ✓";
+        setTimeout(() => (copyBtn.textContent = "Copy"), 1300);
+      } catch {
+        showError("Clipboard copy unavailable");
+      }
+    });
+
+    top.appendChild(meta);
+    top.appendChild(copyBtn);
+
+    const txt = document.createElement("div");
+    txt.className = "history-text";
+    txt.textContent = item.finalText || item.rawText || "";
+
+    card.appendChild(top);
+    card.appendChild(txt);
+    list.appendChild(card);
+  }
+}
+
+function renderDictionary(entries) {
+  const list = document.getElementById("dictionaryList");
+  list.innerHTML = "";
+  if (!entries.length) {
+    list.innerHTML = '<div class="card"><p class="muted">No custom dictionary entries yet.</p></div>';
+    return;
+  }
+  for (const entry of entries) {
+    const row = document.createElement("div");
+    row.className = "card row-between";
+
+    const left = document.createElement("div");
+    const tag = document.createElement("span");
+    tag.className = `pill-badge ${entry.isSnippet ? "blue" : "green"}`;
+    tag.textContent = entry.isSnippet ? "SNIPPET" : "WORD";
+    tag.style.marginLeft = "0";
+    tag.style.marginRight = "8px";
+
+    const txt = document.createElement("span");
+    txt.textContent = `${entry.spoken} → ${entry.replacement}`;
+    left.appendChild(tag);
+    left.appendChild(txt);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-subtle btn-sm";
+    delBtn.textContent = "🗑";
+    delBtn.addEventListener("click", async () => {
+      const next = structuredClone(currentSnapshot.config);
+      next.dictionaryEntries = next.dictionaryEntries.filter((e) => e.id !== entry.id);
+      await autoSaveConfig(next);
+    });
+
+    row.appendChild(left);
+    row.appendChild(delBtn);
+    list.appendChild(row);
+  }
+}
+
+function renderPermissions(snap) {
+  const perm = snap.permissions || {};
+  const micOk = perm.microphoneAllowed !== false;
+  const hookOk = perm.hotkeyHookActive !== false;
+
+  document.getElementById("permWarnDot").classList.toggle("hidden", micOk && hookOk);
+  document.getElementById("homePermissionAlert").classList.toggle("hidden", micOk && hookOk);
+
+  const micBadge = document.getElementById("permMicBadge");
+  micBadge.textContent = micOk ? "Granted" : "Blocked / No Mic";
+  micBadge.className = `status-pill-badge ${micOk ? "granted" : "warn"}`;
+
+  const hookBadge = document.getElementById("permHookBadge");
+  hookBadge.textContent = hookOk ? "Active" : "Waiting";
+  hookBadge.className = `status-pill-badge ${hookOk ? "granted" : "warn"}`;
+
+  document.getElementById("permSummaryLine").textContent =
+    `Running from: ${perm.runningExePath || "Voxly.exe"}. Global Hotkey Hook: ${hookOk ? "Active" : "Needs Refresh"}.`;
+}
+
 function renderSnapshot(snap) {
   currentSnapshot = snap;
   const cfg = snap.config;
 
-  document.getElementById("versionBadge").textContent = `v${snap.version}`;
-  document.getElementById("updateTitle").textContent = `Installed: Voxly v${snap.version}`;
+  document.getElementById("versionBadge").textContent = `Voice Flow • v${snap.version}`;
   document.getElementById("statWords").textContent = String(snap.totalWords || 0);
-  document.getElementById("statMinutes").textContent = Number(snap.estimatedMinutesSaved || 0).toFixed(1);
+  document.getElementById("statCount").textContent = String((cfg.history || []).length);
+  document.getElementById("statMinutes").textContent = `${Number(snap.estimatedMinutesSaved || 0).toFixed(1)} min`;
 
-  const dot = document.getElementById("statusDot");
-  const statusText = document.getElementById("statusText");
+  const hotkeyLabel = HOTKEY_SHORT[cfg.hotkeyPreset] || cfg.hotkeyPreset;
+  document.getElementById("homeHotkeyHint").innerHTML =
+    `Hold <strong>${hotkeyLabel}</strong> to dictate and release to paste. Double-tap to lock hands-free mode.`;
+
   const recBtn = document.getElementById("toggleRecordBtn");
-  dot.className = "dot";
-  if (snap.phase === "listening") {
-    dot.classList.add("listening");
-    statusText.textContent = "Listening";
-    recBtn.textContent = "Stop Dictation";
-  } else if (snap.phase === "transcribing" || snap.phase === "processing") {
-    dot.classList.add("busy");
-    statusText.textContent = "Transcribing...";
-    recBtn.textContent = "Working...";
-  } else {
-    statusText.textContent = "Idle";
-    recBtn.textContent = "Start Dictation";
-  }
+  const isListening = snap.phase && snap.phase.startsWith("listening");
+  recBtn.classList.toggle("recording", isListening);
+  recBtn.textContent = isListening ? "Stop Dictation" : snap.phase === "transcribing" ? "Transcribing…" : "Start Dictation";
 
   showError(snap.lastError || "");
+  renderSidebarStatus(snap);
+  renderPermissions(snap);
 
-  document.getElementById("activeHotkeyBadge").textContent = `${HOTKEY_LABELS[cfg.hotkeyPreset] || cfg.hotkeyPreset} · ${TRIGGER_LABELS[cfg.triggerMode] || cfg.triggerMode}`;
-  document.getElementById("homeRemoveFillers").checked = Boolean(cfg.removeFillerWords);
-  document.getElementById("homeAutoEnter").checked = Boolean(cfg.autoEnterAfterPaste);
-  document.getElementById("homeRestoreClipboard").checked = Boolean(cfg.restoreClipboard);
+  // Home model download prompt banner
+  const selectedModel = (snap.models || []).find((m) => m.id === cfg.whisperModel);
+  const needsModel = cfg.backend === "localWhisper" && selectedModel && !selectedModel.downloaded && !snap.downloadStatus?.activeModelId;
+  document.getElementById("homeModelAlert").classList.toggle("hidden", !needsModel);
+  if (selectedModel) {
+    document.getElementById("homeModelAlertTitle").textContent = `Download local Whisper model (${selectedModel.shortLabel})`;
+  }
 
-  document.getElementById("backendSelect").value = cfg.backend;
-  document.getElementById("languageSelect").value = cfg.languageCode === "hi-Latn" ? "hinglish" : cfg.languageCode;
-  document.getElementById("cleanupSelect").value = cfg.cleanupMode;
-  document.getElementById("cloudLlmModelInput").value = cfg.cloudLlmModel || "";
+  // Segmented backend
+  document.querySelectorAll("#backendSegmented .seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.backend === cfg.backend);
+  });
+  document.getElementById("backendSubtitle").textContent = BACKEND_SUBTITLES[cfg.backend] || "";
+  document.getElementById("localModelsSection").classList.toggle("hidden", cfg.backend !== "localWhisper");
+  document.getElementById("groqKeyCard").classList.toggle("hidden", cfg.backend !== "groq");
+  document.getElementById("openAiKeyCard").classList.toggle("hidden", cfg.backend !== "openAI");
+
+  const normLang = cfg.languageCode === "hi-Latn" ? "hinglish" : cfg.languageCode;
+  document.getElementById("languageSelect").value = normLang;
+  const engOnlyLocal = cfg.backend === "localWhisper" && selectedModel && !selectedModel.isMultilingual;
+  document.getElementById("hinglishModelHint").classList.toggle("hidden", !(normLang === "hinglish" && engOnlyLocal));
+
+  // Keys
+  setKeyBadge("groqKeyStatus", "clearGroqBtn", snap.hasGroqKey);
+  setKeyBadge("openAiKeyStatus", "clearOpenAiBtn", snap.hasOpenAiKey);
+  setKeyBadge(null, "clearCloudLlmBtn", snap.hasCloudLlmKey);
+
+  // Cleanup radio rows
+  document.querySelectorAll("#cleanupModeList .radio-row").forEach((el) => {
+    el.classList.toggle("selected", el.dataset.cleanup === cfg.cleanupMode);
+  });
+  document.getElementById("removeFillerToggle").checked = Boolean(cfg.removeFillerWords);
+  document.getElementById("cloudLlmSettingsCard").classList.toggle("hidden", cfg.cleanupMode !== "cloudLLM");
   document.getElementById("cloudLlmUrlInput").value = cfg.cloudLlmBaseUrl || "";
-  document.getElementById("telemetryEnabled").checked = Boolean(cfg.telemetryEnabled);
+  document.getElementById("cloudLlmModelInput").value = cfg.cloudLlmModel || "";
+
+  // Shortcuts & Audio
+  document.getElementById("hotkeyPresetSelect").value = cfg.hotkeyPreset;
+  document.getElementById("triggerModeSelect").value = cfg.triggerMode;
+  document.getElementById("indicatorStyleSelect").value = cfg.indicatorStyle;
+  document.getElementById("uiSoundEffectsEnabled").checked = Boolean(cfg.uiSoundEffectsEnabled);
+  document.getElementById("playSoundCues").checked = Boolean(cfg.playSoundCues);
+  document.getElementById("soundCuesGroup").classList.toggle("hidden", !cfg.playSoundCues);
+  document.getElementById("restoreClipboardToggle").checked = Boolean(cfg.restoreClipboard);
+  document.getElementById("autoEnterToggle").checked = Boolean(cfg.autoEnterAfterPaste);
+  document.getElementById("telemetryEnabledToggle").checked = Boolean(cfg.telemetryEnabled);
 
   const micSelect = document.getElementById("micSelect");
   micSelect.innerHTML = "";
@@ -113,189 +407,188 @@ function renderSnapshot(snap) {
   }
   micSelect.value = cfg.selectedMicName || "default";
 
-  setKeyStatus("groqKeyStatus", "clearGroqBtn", snap.hasGroqKey);
-  setKeyStatus("openAiKeyStatus", "clearOpenAiBtn", snap.hasOpenAiKey);
-  setKeyStatus("cloudLlmKeyStatus", "clearCloudLlmBtn", snap.hasCloudLlmKey);
-
-  document.getElementById("hotkeyPresetSelect").value = cfg.hotkeyPreset;
-  document.getElementById("triggerModeSelect").value = cfg.triggerMode;
-  document.getElementById("indicatorStyleSelect").value = cfg.indicatorStyle;
-  document.getElementById("playSoundCues").checked = Boolean(cfg.playSoundCues);
-  document.getElementById("uiSoundEffectsEnabled").checked = Boolean(cfg.uiSoundEffectsEnabled);
-
   populateSoundDropdown(document.getElementById("startSoundSelect"), cfg.startSoundName);
   populateSoundDropdown(document.getElementById("stopSoundSelect"), cfg.stopSoundName);
 
-  renderHistory(cfg.history || []);
+  renderModels(snap);
+  renderHistory(snap);
   renderDictionary(cfg.dictionaryEntries || []);
 }
 
-function setKeyStatus(id, clearBtnId, isSaved) {
-  const el = document.getElementById(id);
-  el.textContent = isSaved ? "Saved in DPAPI" : "Not set";
-  el.classList.toggle("saved", Boolean(isSaved));
-  const btn = document.getElementById(clearBtnId);
-  if (btn) {
-    btn.classList.toggle("hidden", !isSaved);
+function setKeyBadge(statusId, clearId, isSaved) {
+  if (statusId) {
+    const el = document.getElementById(statusId);
+    el.textContent = isSaved ? "Saved in DPAPI" : "Not set";
+    el.className = `pill-badge${isSaved ? " green" : ""}`;
   }
+  const clr = document.getElementById(clearId);
+  if (clr) clr.classList.toggle("hidden", !isSaved);
 }
 
-function renderHistory(history) {
-  const container = document.getElementById("historyList");
-  if (!history.length) {
-    container.innerHTML = '<p class="muted">No transcripts yet. Press your dictation shortcut to try it out.</p>';
-    return;
-  }
-  container.innerHTML = "";
-  for (const item of history.slice(0, 30)) {
-    const row = document.createElement("div");
-    row.className = "history-item";
-
-    const body = document.createElement("div");
-    const meta = document.createElement("div");
-    meta.className = "history-meta";
-    const dt = new Date((item.timestampUnix || 0) * 1000).toLocaleTimeString();
-    meta.textContent = `${item.targetAppName || "App"} · ${item.backendName || "Voxly"} · ${item.wordCount || 0} words · ${dt}`;
-
-    const txt = document.createElement("div");
-    txt.className = "history-text";
-    txt.textContent = item.finalText || item.rawText || "";
-
-    body.appendChild(meta);
-    body.appendChild(txt);
-
-    const copyBtn = document.createElement("button");
-    copyBtn.className = "btn btn-ghost btn-sm";
-    copyBtn.textContent = "Copy";
-    copyBtn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(item.finalText || item.rawText || "");
-        showToast("Copied transcript to clipboard");
-      } catch {
-        showError("Clipboard write unavailable");
-      }
-    });
-
-    row.appendChild(body);
-    row.appendChild(copyBtn);
-    container.appendChild(row);
-  }
-}
-
-function renderDictionary(entries) {
-  const list = document.getElementById("dictionaryList");
-  if (!entries.length) {
-    list.innerHTML = '<p class="muted">No dictionary entries yet.</p>';
-    return;
-  }
-  list.innerHTML = "";
-  for (const entry of entries) {
-    const row = document.createElement("div");
-    row.className = "dict-item";
-
-    const label = document.createElement("div");
-    const tag = entry.isSnippet ? "[Snippet] " : "";
-    label.textContent = `${tag}${entry.spoken} -> ${entry.replacement}`;
-
-    const delBtn = document.createElement("button");
-    delBtn.className = "btn btn-ghost btn-sm";
-    delBtn.textContent = "Remove";
-    delBtn.addEventListener("click", async () => {
-      if (!currentSnapshot) return;
-      const next = structuredClone(currentSnapshot.config);
-      next.dictionaryEntries = next.dictionaryEntries.filter((e) => e.id !== entry.id);
-      await saveUpdatedConfig(next, "Removed entry");
-    });
-
-    row.appendChild(label);
-    row.appendChild(delBtn);
-    list.appendChild(row);
-  }
-}
-
-async function saveUpdatedConfig(nextConfig, toastMessage = "Saved settings") {
+async function autoSaveConfig(nextConfig) {
   try {
     const snap = await invoke("save_config", { config: nextConfig });
     renderSnapshot(snap);
-    if (toastMessage) showToast(toastMessage);
   } catch (err) {
     showError(String(err));
   }
 }
 
+function switchTab(tabId) {
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabId}`));
+}
+
 function bindEvents() {
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
-      if (currentSnapshot && currentSnapshot.config.uiSoundEffectsEnabled) {
+      switchTab(btn.dataset.tab);
+      if (currentSnapshot?.config?.uiSoundEffectsEnabled) {
         invoke("preview_sound", { soundName: "kenney:tick_001" }).catch(() => {});
       }
     });
   });
 
-  document.getElementById("toggleRecordBtn").addEventListener("click", async () => {
+  document.getElementById("fixPermissionsBtn").addEventListener("click", () => switchTab("permissions"));
+  document.getElementById("homeDownloadModelBtn").addEventListener("click", async () => {
+    if (!currentSnapshot) return;
     try {
-      const snap = await invoke("toggle_recording");
-      renderSnapshot(snap);
+      renderSnapshot(await invoke("download_model", { modelId: currentSnapshot.config.whisperModel }));
     } catch (err) {
       showError(String(err));
     }
   });
 
-  ["homeRemoveFillers", "homeAutoEnter", "homeRestoreClipboard"].forEach((id) => {
-    document.getElementById(id).addEventListener("change", async () => {
-      if (!currentSnapshot) return;
-      const next = structuredClone(currentSnapshot.config);
-      next.removeFillerWords = document.getElementById("homeRemoveFillers").checked;
-      next.autoEnterAfterPaste = document.getElementById("homeAutoEnter").checked;
-      next.restoreClipboard = document.getElementById("homeRestoreClipboard").checked;
-      await saveUpdatedConfig(next, "Updated quick controls");
-    });
+  document.getElementById("toggleRecordBtn").addEventListener("click", async () => {
+    renderSnapshot(await invoke("toggle_recording"));
+  });
+
+  document.getElementById("historySearchInput").addEventListener("input", (e) => {
+    historySearchQuery = e.target.value || "";
+    if (currentSnapshot) renderHistory(currentSnapshot);
   });
 
   document.getElementById("clearHistoryBtn").addEventListener("click", async () => {
-    try {
-      const snap = await invoke("clear_history");
-      renderSnapshot(snap);
-      showToast("Cleared transcript history");
-    } catch (err) {
-      showError(String(err));
-    }
+    renderSnapshot(await invoke("clear_history"));
   });
 
-  document.getElementById("saveEngineBtn").addEventListener("click", async () => {
+  // Backend segmented instant switch
+  document.querySelectorAll("#backendSegmented .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!currentSnapshot) return;
+      const next = structuredClone(currentSnapshot.config);
+      next.backend = btn.dataset.backend;
+      await autoSaveConfig(next);
+    });
+  });
+
+  document.getElementById("languageSelect").addEventListener("change", async (e) => {
     if (!currentSnapshot) return;
     const next = structuredClone(currentSnapshot.config);
-    next.backend = document.getElementById("backendSelect").value;
-    next.languageCode = document.getElementById("languageSelect").value;
-    next.cleanupMode = document.getElementById("cleanupSelect").value;
-    next.selectedMicName = document.getElementById("micSelect").value;
-    next.cloudLlmModel = document.getElementById("cloudLlmModelInput").value.trim();
-    next.cloudLlmBaseUrl = document.getElementById("cloudLlmUrlInput").value.trim();
-    await saveUpdatedConfig(next, "Engine settings saved");
+    next.languageCode = e.target.value;
+    await autoSaveConfig(next);
   });
 
-  document.getElementById("saveSecretsBtn").addEventListener("click", async () => {
+  document.getElementById("switchSmallMultiBtn").addEventListener("click", async () => {
     try {
-      const groq = document.getElementById("groqKeyInput").value.trim();
-      const openai = document.getElementById("openAiKeyInput").value.trim();
-      const llm = document.getElementById("cloudLlmKeyInput").value.trim();
-      const snap = await invoke("save_secrets", {
-        groqApiKey: groq,
-        openAiApiKey: openai,
-        cloudLlmApiKey: llm
-      });
-      document.getElementById("groqKeyInput").value = "";
-      document.getElementById("openAiKeyInput").value = "";
-      document.getElementById("cloudLlmKeyInput").value = "";
-      renderSnapshot(snap);
-      showToast("API keys encrypted and saved via DPAPI");
+      renderSnapshot(await invoke("download_model", { modelId: "small" }));
     } catch (err) {
       showError(String(err));
     }
+  });
+
+  document.querySelectorAll("#cleanupModeList .radio-row").forEach((row) => {
+    row.addEventListener("click", async () => {
+      if (!currentSnapshot) return;
+      const next = structuredClone(currentSnapshot.config);
+      next.cleanupMode = row.dataset.cleanup;
+      await autoSaveConfig(next);
+    });
+  });
+
+  const bindToggle = (id, key) => {
+    document.getElementById(id).addEventListener("change", async (e) => {
+      if (!currentSnapshot) return;
+      const next = structuredClone(currentSnapshot.config);
+      next[key] = e.target.checked;
+      await autoSaveConfig(next);
+    });
+  };
+  bindToggle("removeFillerToggle", "removeFillerWords");
+  bindToggle("uiSoundEffectsEnabled", "uiSoundEffectsEnabled");
+  bindToggle("playSoundCues", "playSoundCues");
+  bindToggle("restoreClipboardToggle", "restoreClipboard");
+  bindToggle("autoEnterToggle", "autoEnterAfterPaste");
+  bindToggle("telemetryEnabledToggle", "telemetryEnabled");
+
+  const bindSelect = (id, key) => {
+    document.getElementById(id).addEventListener("change", async (e) => {
+      if (!currentSnapshot) return;
+      const next = structuredClone(currentSnapshot.config);
+      next[key] = e.target.value;
+      await autoSaveConfig(next);
+    });
+  };
+  bindSelect("hotkeyPresetSelect", "hotkeyPreset");
+  bindSelect("triggerModeSelect", "triggerMode");
+  bindSelect("micSelect", "selectedMicName");
+  bindSelect("indicatorStyleSelect", "indicatorStyle");
+
+  document.getElementById("startSoundSelect").addEventListener("change", async (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.config);
+    next.startSoundName = e.target.value;
+    await autoSaveConfig(next);
+    invoke("preview_sound", { soundName: e.target.value }).catch(() => {});
+  });
+
+  document.getElementById("stopSoundSelect").addEventListener("change", async (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.config);
+    next.stopSoundName = e.target.value;
+    await autoSaveConfig(next);
+    invoke("preview_sound", { soundName: e.target.value }).catch(() => {});
+  });
+
+  document.getElementById("previewStartSoundBtn").addEventListener("click", () => {
+    invoke("preview_sound", { soundName: document.getElementById("startSoundSelect").value }).catch(() => {});
+  });
+  document.getElementById("previewStopSoundBtn").addEventListener("click", () => {
+    invoke("preview_sound", { soundName: document.getElementById("stopSoundSelect").value }).catch(() => {});
+  });
+  document.getElementById("refreshMicsBtn").addEventListener("click", async () => {
+    renderSnapshot(await invoke("get_state"));
+  });
+
+  // Keys save & clear
+  document.getElementById("saveGroqKeyBtn").addEventListener("click", async () => {
+    const val = document.getElementById("groqKeyInput").value.trim();
+    if (!val) return;
+    renderSnapshot(await invoke("save_secrets", { groqApiKey: val, openAiApiKey: "", cloudLlmApiKey: "" }));
+    document.getElementById("groqKeyInput").value = "";
+    showToast("Groq API key encrypted via DPAPI");
+  });
+
+  document.getElementById("saveOpenAiKeyBtn").addEventListener("click", async () => {
+    const val = document.getElementById("openAiKeyInput").value.trim();
+    if (!val) return;
+    renderSnapshot(await invoke("save_secrets", { groqApiKey: "", openAiApiKey: val, cloudLlmApiKey: "" }));
+    document.getElementById("openAiKeyInput").value = "";
+    showToast("OpenAI API key encrypted via DPAPI");
+  });
+
+  document.getElementById("saveCloudLlmBtn").addEventListener("click", async () => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.config);
+    next.cloudLlmBaseUrl = document.getElementById("cloudLlmUrlInput").value.trim();
+    next.cloudLlmModel = document.getElementById("cloudLlmModelInput").value.trim();
+    await autoSaveConfig(next);
+    const key = document.getElementById("cloudLlmKeyInput").value.trim();
+    if (key) {
+      renderSnapshot(await invoke("save_secrets", { groqApiKey: "", openAiApiKey: "", cloudLlmApiKey: key }));
+      document.getElementById("cloudLlmKeyInput").value = "";
+    }
+    showToast("Cloud LLM settings saved");
   });
 
   [
@@ -303,19 +596,13 @@ function bindEvents() {
     ["clearOpenAiBtn", "openai", "OpenAI API key cleared"],
     ["clearCloudLlmBtn", "cloudLlm", "Cloud LLM key cleared"]
   ].forEach(([btnId, provider, msg]) => {
-    const el = document.getElementById(btnId);
-    if (!el) return;
-    el.addEventListener("click", async () => {
-      try {
-        const snap = await invoke("clear_secret", { provider });
-        renderSnapshot(snap);
-        showToast(msg);
-      } catch (err) {
-        showError(String(err));
-      }
+    document.getElementById(btnId).addEventListener("click", async () => {
+      renderSnapshot(await invoke("clear_secret", { provider }));
+      showToast(msg);
     });
   });
 
+  // Dictionary
   document.getElementById("addDictBtn").addEventListener("click", async () => {
     if (!currentSnapshot) return;
     const spoken = document.getElementById("dictSpokenInput").value.trim();
@@ -323,117 +610,103 @@ function bindEvents() {
     const isSnippet = document.getElementById("dictIsSnippet").checked;
     if (!spoken || !replacement) return;
     const next = structuredClone(currentSnapshot.config);
-    next.dictionaryEntries.push({
-      id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+    next.dictionaryEntries.unshift({
+      id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
       spoken,
       replacement,
       isSnippet
     });
     document.getElementById("dictSpokenInput").value = "";
     document.getElementById("dictReplaceInput").value = "";
-    await saveUpdatedConfig(next, "Dictionary entry added");
+    document.getElementById("dictIsSnippet").checked = false;
+    await autoSaveConfig(next);
   });
 
   document.getElementById("exportBackupBtn").addEventListener("click", () => {
     if (!currentSnapshot) return;
     const exportObj = structuredClone(currentSnapshot.config);
     delete exportObj.history;
-    const blob = new Blob([JSON.stringify({ schemaVersion: 1, config: exportObj }, null, 2)], {
-      type: "application/json"
-    });
+    const blob = new Blob([JSON.stringify({ schemaVersion: 1, config: exportObj }, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = "voxly-settings-backup.json";
     a.click();
     URL.revokeObjectURL(url);
-    showToast("Exported settings (API keys excluded for safety)");
   });
 
   document.getElementById("importBackupInput").addEventListener("change", async (ev) => {
-    const file = ev.target.files && ev.target.files[0];
+    const file = ev.target.files?.[0];
     if (!file || !currentSnapshot) return;
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const imported = parsed.config || parsed;
-      const merged = Object.assign(structuredClone(currentSnapshot.config), imported);
-      await saveUpdatedConfig(merged, "Imported settings backup");
+      const parsed = JSON.parse(await file.text());
+      await autoSaveConfig(Object.assign(structuredClone(currentSnapshot.config), parsed.config || parsed));
+      showToast("Imported settings backup");
     } catch {
-      showError("Invalid JSON backup file");
+      showError("Invalid backup JSON");
     } finally {
       ev.target.value = "";
     }
   });
 
-  document.getElementById("saveShortcutsBtn").addEventListener("click", async () => {
-    if (!currentSnapshot) return;
-    const next = structuredClone(currentSnapshot.config);
-    next.hotkeyPreset = document.getElementById("hotkeyPresetSelect").value;
-    next.triggerMode = document.getElementById("triggerModeSelect").value;
-    next.indicatorStyle = document.getElementById("indicatorStyleSelect").value;
-    next.playSoundCues = document.getElementById("playSoundCues").checked;
-    next.uiSoundEffectsEnabled = document.getElementById("uiSoundEffectsEnabled").checked;
-    next.startSoundName = document.getElementById("startSoundSelect").value;
-    next.stopSoundName = document.getElementById("stopSoundSelect").value;
-    await saveUpdatedConfig(next, "Shortcuts & audio saved");
+  // Permissions actions
+  document.getElementById("openMicSettingsBtn").addEventListener("click", () => {
+    invoke("open_windows_settings", { uri: "ms-settings:privacy-microphone" }).catch((e) => showError(String(e)));
+  });
+  document.getElementById("openSpeechSettingsBtn").addEventListener("click", () => {
+    invoke("open_windows_settings", { uri: "ms-settings:speech" }).catch((e) => showError(String(e)));
+  });
+  document.getElementById("revealExeBtn").addEventListener("click", () => {
+    invoke("reveal_app_in_explorer").catch((e) => showError(String(e)));
+  });
+  document.getElementById("refreshPermBtn").addEventListener("click", async () => {
+    renderSnapshot(await invoke("refresh_permissions"));
+  });
+  document.getElementById("rehookBtn").addEventListener("click", async () => {
+    renderSnapshot(await invoke("refresh_permissions"));
+    showToast("Restarted Windows global hotkey hook");
+  });
+  document.getElementById("restartAppBtn").addEventListener("click", () => {
+    invoke("restart_app").catch((e) => showError(String(e)));
   });
 
-  document.getElementById("previewStartSoundBtn").addEventListener("click", () => {
-    invoke("preview_sound", { soundName: document.getElementById("startSoundSelect").value }).catch(() => {});
-  });
-
-  document.getElementById("previewStopSoundBtn").addEventListener("click", () => {
-    invoke("preview_sound", { soundName: document.getElementById("stopSoundSelect").value }).catch(() => {});
-  });
-
-  document.getElementById("telemetryEnabled").addEventListener("change", async () => {
-    if (!currentSnapshot) return;
-    const next = structuredClone(currentSnapshot.config);
-    next.telemetryEnabled = document.getElementById("telemetryEnabled").checked;
-    await saveUpdatedConfig(next, "Updated telemetry preference");
-  });
-
+  // Sidebar Updates
   document.getElementById("checkUpdatesBtn").addEventListener("click", async () => {
-    const desc = document.getElementById("updateDesc");
+    const msgEl = document.getElementById("updateStatusMsg");
     const installBtn = document.getElementById("installUpdateBtn");
-    const cmdLine = document.getElementById("updateCmdLine");
-    desc.textContent = "Checking npm registry for latest version...";
+    msgEl.className = "sidebar-update-msg";
+    msgEl.textContent = "Checking…";
+    msgEl.classList.remove("hidden");
     installBtn.classList.add("hidden");
-    cmdLine.classList.add("hidden");
     try {
       const res = await invoke("check_updates");
       if (res.status === "update_available") {
         latestAvailableVersion = res.latestVersion;
-        desc.textContent = `Voxly v${res.latestVersion} is available (currently v${res.currentVersion}).`;
+        msgEl.className = "sidebar-update-msg warn";
+        msgEl.textContent = `v${res.latestVersion} ready to install`;
         installBtn.classList.remove("hidden");
-        if (res.installCommand) {
-          cmdLine.textContent = `Or run in terminal: ${res.installCommand}`;
-          cmdLine.classList.remove("hidden");
-        }
       } else if (res.status === "up_to_date") {
-        desc.textContent = `You are on the latest release (v${res.currentVersion}).`;
+        msgEl.textContent = `Up to date (v${res.currentVersion})`;
       } else {
-        desc.textContent = res.message || "Update check unavailable right now.";
+        msgEl.className = "sidebar-update-msg err";
+        msgEl.textContent = res.message || "Update check unavailable";
       }
     } catch (err) {
-      desc.textContent = String(err);
+      msgEl.className = "sidebar-update-msg err";
+      msgEl.textContent = String(err);
     }
   });
 
   document.getElementById("installUpdateBtn").addEventListener("click", async () => {
     const btn = document.getElementById("installUpdateBtn");
-    const desc = document.getElementById("updateDesc");
+    const msgEl = document.getElementById("updateStatusMsg");
     btn.disabled = true;
-    btn.textContent = "Verifying signature & installing...";
+    msgEl.textContent = `Installing v${latestAvailableVersion}…`;
     try {
-      const msg = await invoke("install_update", { version: latestAvailableVersion });
-      desc.textContent = msg;
-      showToast(msg);
+      await invoke("install_update", { version: latestAvailableVersion });
     } catch (err) {
       showError(String(err));
       btn.disabled = false;
-      btn.textContent = "Install Verified Update";
     }
   });
 }
@@ -441,17 +714,14 @@ function bindEvents() {
 async function init() {
   bindEvents();
   try {
-    const snap = await invoke("get_state");
-    renderSnapshot(snap);
+    renderSnapshot(await invoke("get_state"));
   } catch (err) {
     showError("Waiting for Voxly backend: " + String(err));
   }
 
-  if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+  if (window.__TAURI__?.event?.listen) {
     window.__TAURI__.event.listen("voxly://state", (event) => {
-      if (event && event.payload) {
-        renderSnapshot(event.payload);
-      }
+      if (event?.payload) renderSnapshot(event.payload);
     });
   }
 }

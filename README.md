@@ -21,21 +21,26 @@
 
 ## ⚡ Quick Start
 
-Install Voxly directly from Terminal (macOS) or PowerShell (Windows) — **no Xcode, Swift, or Rust toolchain required**:
-
+### Install on macOS (Apple Silicon `arm64`)
 ```bash
 npm install -g voxly
 voxly
 ```
+1. Look for the **waveform icon (`〰`)** in your macOS menu bar → **Open Voxly → Permissions**.
+2. Grant **Microphone**, **Accessibility**, and **Input Monitoring** (`Fn` / `Right ⌥` / `Right ⌘`).
+3. Download a local **WhisperKit CoreML** model or select Apple Speech / Groq / OpenAI.
 
-Or try it immediately with `npx`:
-
-```bash
-npx voxly
+### Install on Windows 10 / 11 (`x64` & `ARM64`)
+```powershell
+npm install -g voxly
+voxly
 ```
+1. Voxly opens from your system tray (`%LOCALAPPDATA%\Voxly\app\Voxly.exe`).
+2. Check **Permissions** in the sidebar (Microphone privacy + active `WH_KEYBOARD_LL` hotkey hook).
+3. In **Engine & Models**, click **Download** on any local Whisper model (`Tiny.en`–`Large v3 Turbo`) or use **Windows Speech** / **Groq Whisper** / **OpenAI**.
+4. Hold **`Ctrl + Space`** (default on Windows) or choose **`Right Alt` / `F9`** in **Shortcuts & Audio**.
 
-> - On **macOS**, look for the **waveform icon (`〰`)** in the menu bar.  
-> - On **Windows**, Voxly launches in your system tray (`Right Alt` global hotkey by default).
+Or run without installing globally on either OS: `npx voxly`.
 
 ---
 

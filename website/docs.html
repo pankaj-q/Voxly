@@ -19,7 +19,7 @@
           <span></span><span></span><span></span><span></span><span></span>
         </span>
         <span>Voxly</span>
-        <span class="version-pill" data-latest-version>v1.1.0</span>
+        <span class="version-pill" data-latest-version>v1.1.2</span>
       </a>
 
       <nav class="nav-links" aria-label="Documentation navigation">
@@ -35,7 +35,8 @@
     <aside class="docs-sidebar" aria-label="Table of contents">
       <div class="docs-sidebar-title">User Guide</div>
       <a href="#requirements" class="active">System Requirements</a>
-      <a href="#install">Installation</a>
+      <a href="#install-mac">Install on macOS</a>
+      <a href="#install-win">Install on Windows</a>
       <a href="#permissions">Permissions</a>
       <a href="#hotkeys">Hotkeys &amp; Modes</a>
       <a href="#engines">Engines &amp; Models</a>
@@ -82,63 +83,94 @@
         </table>
       </section>
 
-      <section id="install">
-        <h2>Installation</h2>
+      <section id="install-mac">
+        <h2>macOS Installation (Apple Silicon)</h2>
+        <p>Installing from Terminal avoids Safari/Chrome quarantine warnings, verifies the Ed25519 signature + SHA-256 checksum, installs <code>Voxly.app</code> into <code>/Applications</code>, and launches the menu bar app (<code>〰</code>).</p>
 
-        <h3>Option A — Install via npm (Recommended on Mac &amp; Windows)</h3>
-        <p>Installing from Terminal or PowerShell downloads the binary for your OS + CPU architecture, verifies its <strong>Ed25519 manifest signature</strong> and <strong>SHA-256</strong> hash, and launches Voxly:</p>
+        <h3>Method 1 — Terminal via npm (Recommended)</h3>
         <pre><code>npm install -g voxly
 voxly</code></pre>
-        <p>Or run without a permanent global install using <code>npx</code>:</p>
+        <p>Or try without permanent install:</p>
         <pre><code>npx voxly</code></pre>
 
-        <h3>Option B — Direct Browser Download</h3>
+        <h3>Method 2 — Direct macOS Archive</h3>
+        <ol>
+          <li>Download <a data-alt-download="mac-arm64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-macos-arm64.tar.gz" style="text-decoration:underline;">Voxly-macos-arm64.tar.gz</a>.</li>
+          <li>Double-click to extract <code>Voxly.app</code> and drag it into <strong>Applications</strong>.</li>
+          <li>If macOS Gatekeeper warns on first open, go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>.</li>
+        </ol>
+      </section>
+
+      <section id="install-win">
+        <h2>Windows Installation (x64 &amp; ARM64)</h2>
+        <p>Works on Windows 10 and Windows 11 (both 64-bit Intel/AMD <code>x64</code> and Snapdragon/Copilot+ <code>ARM64</code>). Requires <strong>Node.js 18+</strong> if using npm, or download the ZIP directly.</p>
+
+        <h3>Method 1 — PowerShell / CMD via npm (Recommended)</h3>
+        <ol>
+          <li>Open <strong>PowerShell</strong> (normal user, Admin not needed).</li>
+          <li>Run:
+            <pre><code>npm install -g voxly
+voxly</code></pre>
+          </li>
+          <li>Voxly verifies the Ed25519 manifest + SHA-256 hash automatically, installs into <code>%LOCALAPPDATA%\Voxly\app\Voxly.exe</code>, and opens the dashboard + system tray icon.</li>
+        </ol>
+
+        <h3>Method 2 — Direct Windows ZIP Download</h3>
         <ul>
-          <li><strong>macOS (Apple Silicon):</strong> <a data-alt-download="mac-arm64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-macos-arm64.tar.gz" style="text-decoration:underline;">Voxly-macos-arm64.tar.gz</a> — extract and move <code>Voxly.app</code> into <strong>Applications</strong>.</li>
-          <li><strong>Windows (x64):</strong> <a data-alt-download="win-x64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-windows-x64.zip" style="text-decoration:underline;">Voxly-windows-x64.zip</a> — extract and run <code>Voxly.exe</code>.</li>
-          <li><strong>Windows (ARM64):</strong> <a data-alt-download="win-arm64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-windows-arm64.zip" style="text-decoration:underline;">Voxly-windows-arm64.zip</a> — native build for ARM64 Windows PCs.</li>
+          <li><strong>Windows 10/11 (Intel / AMD x64):</strong> <a data-alt-download="win-x64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-windows-x64.zip" style="text-decoration:underline;">Voxly-windows-x64.zip</a></li>
+          <li><strong>Windows 11 (ARM64 / Snapdragon):</strong> <a data-alt-download="win-arm64" href="https://github.com/pankaj-q/Voxly/releases/latest/download/Voxly-windows-arm64.zip" style="text-decoration:underline;">Voxly-windows-arm64.zip</a></li>
         </ul>
-        <div class="callout">
-          <strong>First-Run Security Prompts:</strong> Because Voxly distributes free open-source builds without paid code-signing certs, macOS browsers may ask for <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, and Windows SmartScreen may ask for <strong>More info → Run anyway</strong> on first launch. Installing via <code>npm</code> verifies downloads cryptographically with Ed25519 + SHA-256.
-        </div>
+        <ol>
+          <li>Right-click the downloaded <code>.zip</code> → <strong>Extract All…</strong> and open the extracted <code>Voxly</code> folder.</li>
+          <li>Double-click <code>Voxly.exe</code>. If Windows SmartScreen appears, click <strong>More info → Run anyway</strong> once.</li>
+          <li>In the left sidebar → <strong>Engine &amp; Models</strong>, click <strong>Download</strong> on any Whisper model (e.g., <code>Small Multilingual</code> for Hinglish, or <code>Tiny.en</code> for instant English), or pick <strong>Groq Whisper</strong> / <strong>Windows Speech</strong>.</li>
+        </ol>
       </section>
 
       <section id="permissions">
         <h2>Permissions (macOS &amp; Windows)</h2>
-        <p><strong>On macOS:</strong> Click the waveform icon (<code>〰</code>) in the menu bar → <strong>Open Voxly… → Permissions</strong> and enable:</p>
+        <h3>On macOS</h3>
+        <p>Click the waveform icon (<code>〰</code>) in the menu bar → <strong>Open Voxly… → Permissions</strong> and enable:</p>
         <ol>
           <li><strong>Microphone</strong> — Required to capture voice audio.</li>
           <li><strong>Accessibility</strong> — Required so Voxly can paste transcribed text (<code>⌘V</code>) cleanly into terminals, browsers, editors, and chat apps.</li>
           <li><strong>Input Monitoring</strong> — Required for reliable global hotkey detection (<kbd>Fn</kbd>, <kbd>Right ⌥</kbd>, <kbd>Right ⌘</kbd>) across every app.</li>
           <li><strong>Speech Recognition</strong> <em>(Optional)</em> — Only requested if you choose the built-in Apple Speech engine.</li>
         </ol>
-        <p><strong>On Windows 10/11:</strong> Ensure <strong>Settings → Privacy &amp; security → Microphone</strong> allows desktop apps. Low-latency global shortcuts (<code>WH_KEYBOARD_LL</code>) and Unicode paste (<code>SendInput</code>) work without admin privileges as long as the target window is not elevated as Administrator.</p>
+
+        <h3>On Windows 10 / 11</h3>
+        <p>Open the <strong>Permissions</strong> tab in the left sidebar of Voxly:</p>
+        <ol>
+          <li><strong>Microphone:</strong> Confirm it shows <strong>Granted</strong>, or click <strong>Windows Settings</strong> to enable <em>Let desktop apps access your microphone</em>.</li>
+          <li><strong>Global Hotkey Hook (<code>WH_KEYBOARD_LL</code>):</strong> Confirm it shows <strong>Active</strong>. If an app you are dictating into is running <strong>as Administrator</strong> (e.g., elevated PowerShell), Windows UAC blocks non-admin hotkeys/paste into that window unless that window runs normally or Voxly is also run as Administrator.</li>
+          <li><strong>Hotkey Choice on Laptops:</strong> Many modern Windows laptops replace <kbd>Right Alt</kbd> with a Copilot key or <kbd>AltGr</kbd>. Use <kbd>Ctrl + Space</kbd> (default) or <kbd>F9</kbd> under <strong>Shortcuts &amp; Audio</strong> for 100% reliability on every keyboard.</li>
+        </ol>
 
         <div class="callout">
-          <strong>Using <kbd>Fn</kbd> (Globe) Key:</strong> Open <strong>System Settings → Keyboard</strong> and set <em>"Press 🌐 key to"</em> → <strong>Do Nothing</strong> so macOS does not open the Emoji picker when holding <kbd>Fn</kbd>.
+          <strong>macOS Tip — Using <kbd>Fn</kbd> (Globe) Key:</strong> Open <strong>System Settings → Keyboard</strong> and set <em>"Press 🌐 key to"</em> → <strong>Do Nothing</strong> so macOS does not open the Emoji picker when holding <kbd>Fn</kbd>.
         </div>
 
         <p>
-          If you update Voxly to a newer version and macOS stops auto-pasting, remove the older entry (<code>−</code>) in <strong>System Settings → Privacy &amp; Security → Accessibility</strong>, add <code>/Applications/Voxly.app</code> (<code>+</code>), and click <strong>Quit &amp; Reopen</strong> inside Voxly's Permissions tab.
+          If you update Voxly on macOS and it stops auto-pasting, remove the older entry (<code>−</code>) in <strong>System Settings → Privacy &amp; Security → Accessibility</strong>, add <code>/Applications/Voxly.app</code> (<code>+</code>), and click <strong>Quit &amp; Reopen</strong> inside Voxly's Permissions tab.
         </p>
       </section>
 
       <section id="hotkeys">
         <h2>Hotkeys &amp; Recording Modes</h2>
-        <p>Configure your trigger under <strong>Shortcuts &amp; Audio</strong> or from the menu bar dropdown:</p>
+        <p>Configure your trigger under <strong>Shortcuts &amp; Audio</strong> (all changes save automatically):</p>
         <ul>
           <li><strong>macOS Presets:</strong> <kbd>Fn (Globe)</kbd>, <kbd>Right ⌥</kbd>, <kbd>Right ⌘</kbd>, <kbd>⌥Space</kbd>, <kbd>⌃Space</kbd></li>
-          <li><strong>Windows Presets:</strong> <kbd>Right Alt</kbd>, <kbd>Right Ctrl</kbd>, <kbd>Ctrl+Space</kbd>, <kbd>Alt+Space</kbd>, <kbd>F9</kbd></li>
+          <li><strong>Windows Presets:</strong> <kbd>Ctrl+Space</kbd> (Default), <kbd>Right Alt</kbd>, <kbd>Right Ctrl</kbd>, <kbd>Alt+Space</kbd>, <kbd>F9</kbd>, <kbd>F8</kbd></li>
           <li><strong>Hold to Talk + Double-Tap Lock:</strong> Hold to speak and release to paste; double-tap for hands-free dictation and tap again to finish.</li>
           <li><strong>Hold to Talk Only:</strong> Strict push-to-talk.</li>
           <li><strong>Tap to Start / Tap to Stop:</strong> Single tap toggles listening. Press <kbd>Esc</kbd> anytime to cancel without pasting.</li>
         </ul>
-        <p>By default, <strong>Automatically press Return to send after pasting</strong> is turned <strong>OFF</strong> — Voxly pastes your text cleanly at the cursor so you stay in control of sending.</p>
+        <p>By default, <strong>Automatically press Enter to send after pasting</strong> is turned <strong>OFF</strong> — Voxly pastes your text cleanly at the cursor so you stay in control of sending.</p>
       </section>
 
       <section id="engines">
         <h2>Speech Engines &amp; Models</h2>
-        <p>Switch transcription backends in <strong>Engine &amp; Models</strong>:</p>
+        <p>Switch transcription backends in <strong>Engine &amp; Models</strong> (1-click auto-save):</p>
         <table class="docs-table">
           <thead>
             <tr>
@@ -149,9 +181,9 @@ voxly</code></pre>
           </thead>
           <tbody>
             <tr>
-              <td>WhisperKit / Local Whisper</td>
+              <td>Whisper (Local CoreML / whisper.cpp)</td>
               <td>Yes</td>
-              <td>On macOS: CoreML <code>Tiny.en</code>–<code>Large v3 Turbo</code>. On Windows: Local Whisper CLI binary.</td>
+              <td>On macOS: CoreML GPU (<code>Tiny.en</code>–<code>Large v3 Turbo</code>). On Windows: 1-click download inside <strong>Engine &amp; Models</strong> installs <code>whisper-cli</code> + GGML model (<code>Tiny.en</code> 75 MB to <code>Large v3 Turbo</code> 1.5 GB) automatically.</td>
             </tr>
             <tr>
               <td>Apple Speech / Windows Speech</td>

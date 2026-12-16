@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use voxly_core::models::{HotkeyPreset, RecordingTriggerMode};
@@ -18,6 +19,7 @@ struct HookConfig {
 
 pub struct HotkeyManager {
     config: Arc<Mutex<HookConfig>>,
+    hook_active: Arc<AtomicBool>,
     #[cfg(windows)]
     thread_id: Arc<Mutex<Option<u32>>>,
 }
@@ -32,6 +34,8 @@ impl HotkeyManager {
             mode: initial_mode,
         }));
         let cfg_clone = Arc::clone(&config);
+        let hook_active = Arc::new(AtomicBool::new(false));
+        let active_clone = Arc::clone(&hook_active);
         let callback: Arc<dyn Fn(HotkeyAction) + Send + Sync> = Arc::new(on_action);
 
         #[cfg(windows)]
@@ -41,17 +45,22 @@ impl HotkeyManager {
 
         #[cfg(windows)]
         std::thread::spawn(move || {
-            win32_impl::run_hook_loop(cfg_clone, callback, tid_clone);
+            win32_impl::run_hook_loop(cfg_clone, callback, tid_clone, active_clone);
         });
 
         #[cfg(not(windows))]
-        let _ = (cfg_clone, callback);
+        let _ = (cfg_clone, callback, active_clone);
 
         Self {
             config,
+            hook_active,
             #[cfg(windows)]
             thread_id,
         }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.hook_active.load(Ordering::Acquire)
     }
 
     pub fn reconfigure(&self, preset: HotkeyPreset, mode: RecordingTriggerMode) {
@@ -219,7 +228,8 @@ mod win32_impl {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_F9, VK_MENU, VK_RCONTROL, VK_RMENU, VK_SPACE,
+        GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_F8, VK_F9, VK_LCONTROL, VK_LMENU, VK_MENU,
+        VK_RCONTROL, VK_RMENU, VK_SPACE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW,
@@ -247,11 +257,13 @@ mod win32_impl {
         }
     }
 
-    fn matches_preset_key(vk: u16, preset: HotkeyPreset) -> bool {
+    fn matches_preset_key(vk: u16, flags: u32, preset: HotkeyPreset) -> bool {
+        let is_extended = (flags & 0x01) != 0;
         match preset {
-            HotkeyPreset::RightAlt => vk == VK_RMENU,
-            HotkeyPreset::RightCtrl => vk == VK_RCONTROL,
+            HotkeyPreset::RightAlt => vk == VK_RMENU || (vk == VK_MENU && is_extended),
+            HotkeyPreset::RightCtrl => vk == VK_RCONTROL || (vk == VK_CONTROL && is_extended),
             HotkeyPreset::F9 => vk == VK_F9,
+            HotkeyPreset::F8 => vk == VK_F8,
             HotkeyPreset::CtrlSpace | HotkeyPreset::AltSpace => vk == VK_SPACE,
         }
     }
@@ -259,8 +271,16 @@ mod win32_impl {
     fn modifiers_match(preset: HotkeyPreset) -> bool {
         unsafe {
             match preset {
-                HotkeyPreset::CtrlSpace => (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0,
-                HotkeyPreset::AltSpace => (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0,
+                HotkeyPreset::CtrlSpace => {
+                    (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0
+                        || (GetAsyncKeyState(VK_LCONTROL as i32) as u16 & 0x8000) != 0
+                        || (GetAsyncKeyState(VK_RCONTROL as i32) as u16 & 0x8000) != 0
+                }
+                HotkeyPreset::AltSpace => {
+                    (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0
+                        || (GetAsyncKeyState(VK_LMENU as i32) as u16 & 0x8000) != 0
+                        || (GetAsyncKeyState(VK_RMENU as i32) as u16 & 0x8000) != 0
+                }
                 _ => true,
             }
         }
@@ -282,7 +302,7 @@ mod win32_impl {
                                 .lock()
                                 .map(|c| c.clone())
                                 .unwrap_or(HookConfig {
-                                    preset: HotkeyPreset::RightAlt,
+                                    preset: HotkeyPreset::CtrlSpace,
                                     mode: RecordingTriggerMode::HoldAndDoubleTap,
                                 });
 
@@ -298,21 +318,34 @@ mod win32_impl {
                                         return 1;
                                     }
                                 }
-                            } else if matches_preset_key(vk, cfg.preset) {
+                            } else if matches_preset_key(vk, kb.flags, cfg.preset) {
                                 if is_down && modifiers_match(cfg.preset) {
                                     if let Ok(mut sm) = ctx.state.lock() {
                                         if let Some(action) = sm.on_hotkey_down(cfg.mode) {
                                             let _ = ctx.tx.send(action);
                                         }
                                     }
-                                    if matches!(cfg.preset, HotkeyPreset::CtrlSpace | HotkeyPreset::AltSpace) {
+                                    // Swallow Space/RightAlt/F8/F9 press so menu bars or spaces aren't typed
+                                    if matches!(
+                                        cfg.preset,
+                                        HotkeyPreset::CtrlSpace
+                                            | HotkeyPreset::AltSpace
+                                            | HotkeyPreset::RightAlt
+                                            | HotkeyPreset::F8
+                                            | HotkeyPreset::F9
+                                    ) {
                                         return 1;
                                     }
                                 } else if is_up {
+                                    let mut swallowed = false;
                                     if let Ok(mut sm) = ctx.state.lock() {
                                         if let Some(action) = sm.on_hotkey_up(cfg.mode) {
                                             let _ = ctx.tx.send(action);
+                                            swallowed = true;
                                         }
+                                    }
+                                    if swallowed && cfg.preset == HotkeyPreset::RightAlt {
+                                        return 1;
                                     }
                                 }
                             }
@@ -328,6 +361,7 @@ mod win32_impl {
         config: Arc<Mutex<HookConfig>>,
         callback: Arc<dyn Fn(HotkeyAction) + Send + Sync>,
         tid_slot: Arc<Mutex<Option<u32>>>,
+        hook_active: Arc<AtomicBool>,
     ) {
         let (tx, rx) = mpsc::channel::<HotkeyAction>();
         std::thread::spawn(move || {
@@ -351,7 +385,11 @@ mod win32_impl {
                 *tid_guard = Some(GetCurrentThreadId());
             }
             let hmod = GetModuleHandleW(std::ptr::null());
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0);
+            let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0);
+            if hook.is_null() {
+                hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), std::ptr::null_mut(), 0);
+            }
+            hook_active.store(!hook.is_null(), Ordering::Release);
             if hook.is_null() {
                 return;
             }
@@ -360,6 +398,7 @@ mod win32_impl {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            hook_active.store(false, Ordering::Release);
             UnhookWindowsHookEx(hook);
         }
     }

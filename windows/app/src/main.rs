@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod coordinator;
+mod model_manager;
 mod transcription;
 
 use coordinator::{AppCoordinator, UiStateSnapshot, UpdateCheckResponse};
@@ -10,6 +11,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Manager, State, WindowEvent};
 use voxly_core::models::AppConfig;
 use voxly_win32::acquire_single_instance_or_focus;
+use voxly_win32::permissions::{
+    open_windows_settings_uri, restart_application, reveal_exe_in_explorer,
+};
 use voxly_win32::sounds::play_cue_by_name;
 
 fn maybe_play_ui_cue(coord: &AppCoordinator, cue: &str) {
@@ -71,6 +75,51 @@ fn clear_history(coord: State<'_, Arc<AppCoordinator>>) -> Result<UiStateSnapsho
 #[tauri::command]
 fn preview_sound(sound_name: String) {
     play_cue_by_name(&sound_name);
+}
+
+#[tauri::command]
+fn select_model(coord: State<'_, Arc<AppCoordinator>>, model_id: String) -> Result<UiStateSnapshot, String> {
+    maybe_play_ui_cue(&coord, "kenney:click_001");
+    coord.select_model(model_id)
+}
+
+#[tauri::command]
+async fn download_model(
+    coord: State<'_, Arc<AppCoordinator>>,
+    model_id: String,
+) -> Result<UiStateSnapshot, String> {
+    maybe_play_ui_cue(&coord, "kenney:confirmation_002");
+    coord.download_model_async(model_id).await
+}
+
+#[tauri::command]
+fn delete_model(
+    coord: State<'_, Arc<AppCoordinator>>,
+    model_id: String,
+) -> Result<UiStateSnapshot, String> {
+    maybe_play_ui_cue(&coord, "kenney:toggle_001");
+    coord.delete_model_entry(&model_id)
+}
+
+#[tauri::command]
+fn refresh_permissions(coord: State<'_, Arc<AppCoordinator>>) -> UiStateSnapshot {
+    maybe_play_ui_cue(&coord, "kenney:tick_001");
+    coord.restart_hotkey_hook()
+}
+
+#[tauri::command]
+fn open_windows_settings(uri: String) -> Result<(), String> {
+    open_windows_settings_uri(&uri)
+}
+
+#[tauri::command]
+fn reveal_app_in_explorer() -> Result<(), String> {
+    reveal_exe_in_explorer()
+}
+
+#[tauri::command]
+fn restart_app() -> Result<(), String> {
+    restart_application()
 }
 
 #[tauri::command]
@@ -153,6 +202,13 @@ fn main() {
             toggle_recording,
             clear_history,
             preview_sound,
+            select_model,
+            download_model,
+            delete_model,
+            refresh_permissions,
+            open_windows_settings,
+            reveal_app_in_explorer,
+            restart_app,
             check_updates,
             install_update
         ])

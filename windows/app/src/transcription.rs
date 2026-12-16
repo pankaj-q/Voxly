@@ -1,3 +1,4 @@
+use crate::model_manager::{model_file_path, whisper_cli_path};
 use reqwest::multipart;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -71,7 +72,7 @@ pub async fn transcribe_samples(
             transcribe_windows_speech(&wav_bytes, &config.language_code).await
         }
         TranscriptionBackend::LocalWhisper => {
-            transcribe_local_whisper_cli(&wav_bytes, &config.language_code).await
+            transcribe_local_whisper_cli(&wav_bytes, &config.language_code, &config.whisper_model).await
         }
     }
 }
@@ -214,19 +215,29 @@ Write-Output $out.Trim()
     .map_err(|e| e.to_string())?
 }
 
-async fn transcribe_local_whisper_cli(wav_bytes: &[u8], language_code: &str) -> Result<String, String> {
-    let models_dir = local_models_dir();
-    let exe = models_dir.join("whisper-cli.exe");
-    let model = models_dir.join("ggml-model.bin");
+async fn transcribe_local_whisper_cli(
+    wav_bytes: &[u8],
+    language_code: &str,
+    whisper_model_id: &str,
+) -> Result<String, String> {
+    let exe = whisper_cli_path();
+    let preferred_model = model_file_path(whisper_model_id);
+    let legacy_model = local_models_dir().join("ggml-model.bin");
+    let model = if preferred_model.exists() {
+        preferred_model
+    } else {
+        legacy_model
+    };
     if !Path::new(&exe).exists() || !Path::new(&model).exists() {
         return Err(
-            "Local Whisper binary/model not found in %LOCALAPPDATA%\\Voxly\\Models. Choose Windows Speech, Groq, or OpenAI, or place whisper-cli.exe + ggml-model.bin there."
+            "Selected Whisper model isn't downloaded yet. Click Download in Engine & Models."
                 .to_string(),
         );
     }
 
     let wav_copy = wav_bytes.to_vec();
-    let lang = if language_code == "auto" || is_hinglish_mode(language_code) {
+    let is_auto_or_hinglish = language_code == "auto" || is_hinglish_mode(language_code);
+    let lang = if is_auto_or_hinglish {
         "auto".to_string()
     } else {
         language_code.to_string()
@@ -235,26 +246,40 @@ async fn transcribe_local_whisper_cli(wav_bytes: &[u8], language_code: &str) -> 
     tokio::task::spawn_blocking(move || {
         let tmp_path = std::env::temp_dir().join(format!("voxly-w-{}.wav", uuid::Uuid::new_v4()));
         fs::write(&tmp_path, &wav_copy).map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(&exe);
-        cmd.arg("-m")
-            .arg(&model)
-            .arg("-f")
-            .arg(&tmp_path)
-            .arg("-l")
-            .arg(&lang)
-            .arg("-nt");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let run_cli = |lang_arg: &str| -> Result<String, String> {
+            let mut cmd = Command::new(&exe);
+            cmd.arg("-m")
+                .arg(&model)
+                .arg("-f")
+                .arg(&tmp_path)
+                .arg("-l")
+                .arg(lang_arg)
+                .arg("-nt");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            let output = cmd.output().map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+
+        let mut res = run_cli(&lang);
+        if let Ok(ref txt) = res {
+            if is_auto_or_hinglish && contains_arabic_script(txt) {
+                if let Ok(forced) = run_cli("hi") {
+                    if !forced.is_empty() && !contains_arabic_script(&forced) {
+                        res = Ok(forced);
+                    }
+                }
+            }
         }
-        let out = cmd.output();
         let _ = fs::remove_file(&tmp_path);
-        let output = out.map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        res
     })
     .await
     .map_err(|e| e.to_string())?
