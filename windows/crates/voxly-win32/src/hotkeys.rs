@@ -257,6 +257,16 @@ mod win32_impl {
         }
     }
 
+    fn preset_primary_vk(preset: HotkeyPreset) -> i32 {
+        match preset {
+            HotkeyPreset::RightAlt => VK_RMENU as i32,
+            HotkeyPreset::RightCtrl => VK_RCONTROL as i32,
+            HotkeyPreset::F9 => VK_F9 as i32,
+            HotkeyPreset::F8 => VK_F8 as i32,
+            HotkeyPreset::CtrlSpace | HotkeyPreset::AltSpace => VK_SPACE as i32,
+        }
+    }
+
     fn matches_preset_key(vk: u16, flags: u32, preset: HotkeyPreset) -> bool {
         let is_extended = (flags & 0x01) != 0;
         match preset {
@@ -346,6 +356,18 @@ mod win32_impl {
                                     }
                                     if swallowed && cfg.preset == HotkeyPreset::RightAlt {
                                         return 1;
+                                    }
+                                }
+                            } else {
+                                // Recover gracefully if Windows swallowed WM_KEYUP across an elevated/UAC window
+                                let primary_down = (GetAsyncKeyState(preset_primary_vk(cfg.preset)) as u16 & 0x8000) != 0;
+                                if !primary_down {
+                                    if let Ok(mut sm) = ctx.state.lock() {
+                                        if sm.is_pressed {
+                                            if let Some(action) = sm.on_hotkey_up(cfg.mode) {
+                                                let _ = ctx.tx.send(action);
+                                            }
+                                        }
                                     }
                                 }
                             }

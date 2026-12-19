@@ -1,4 +1,5 @@
 const SOUND_PRESETS = [
+  { id: "bottle", label: "Bottle (Default)" },
   { id: "kenney:click_004", label: "Crisp Start Click (click_004)" },
   { id: "kenney:drop_002", label: "Soft Stop Drop (drop_002)" },
   { id: "kenney:confirmation_002", label: "Success Chime (confirmation_002)" },
@@ -63,7 +64,7 @@ function populateSoundDropdown(selectEl, currentVal) {
     opt.textContent = item.label;
     selectEl.appendChild(opt);
   }
-  selectEl.value = currentVal || "kenney:click_004";
+  selectEl.value = currentVal || "bottle";
 }
 
 function renderSidebarStatus(snap) {

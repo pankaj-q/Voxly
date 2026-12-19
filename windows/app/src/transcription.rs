@@ -1,10 +1,12 @@
-use crate::model_manager::{model_file_path, whisper_cli_path};
+use crate::model_manager::{model_file_path, whisper_cli_path, whisper_server_path};
 use reqwest::multipart;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
-use std::process::Command;
-use std::time::Duration;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use voxly_audio::dsp::{encode_wav_16khz_mono, has_active_speech, normalize_speech_audio};
 use voxly_core::models::{local_models_dir, AppConfig, TranscriptionBackend};
 use voxly_core::secrets::ApiSecrets;
@@ -14,6 +16,161 @@ use voxly_core::text_processor::{
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+struct RunningWhisperServer {
+    model_path: PathBuf,
+    port: u16,
+    child: Child,
+}
+
+static RUNNING_SERVER: OnceLock<Mutex<Option<RunningWhisperServer>>> = OnceLock::new();
+static SERVER_START_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn http_client() -> Result<&'static reqwest::Client, String> {
+    if let Some(c) = SHARED_HTTP_CLIENT.get() {
+        return Ok(c);
+    }
+    let client = reqwest::Client::builder()
+        .http1_only()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(28))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = SHARED_HTTP_CLIENT.set(client);
+    Ok(SHARED_HTTP_CLIENT.get().expect("client initialized"))
+}
+
+fn optimal_whisper_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 8))
+        .unwrap_or(4)
+}
+
+fn resolve_local_model_path(whisper_model_id: &str) -> Option<PathBuf> {
+    let preferred = model_file_path(whisper_model_id);
+    if preferred.exists() {
+        return Some(preferred);
+    }
+    let legacy = local_models_dir().join("ggml-model.bin");
+    if legacy.exists() {
+        return Some(legacy);
+    }
+    None
+}
+
+pub fn shutdown_whisper_server() {
+    if let Some(cell) = RUNNING_SERVER.get() {
+        if let Ok(mut guard) = cell.lock() {
+            if let Some(mut srv) = guard.take() {
+                let _ = srv.child.kill();
+                let _ = srv.child.wait();
+            }
+        }
+    }
+}
+
+pub async fn prewarm_local_whisper_server(whisper_model_id: &str) {
+    if !whisper_server_path().exists() {
+        return;
+    }
+    if let Some(model_path) = resolve_local_model_path(whisper_model_id) {
+        let _ = ensure_whisper_server(&model_path).await;
+    }
+}
+
+async fn ensure_whisper_server(model_path: &Path) -> Result<u16, String> {
+    let cell = RUNNING_SERVER.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cell.lock() {
+        if let Some(srv) = guard.as_mut() {
+            if srv.model_path == model_path && srv.child.try_wait().ok().flatten().is_none() {
+                return Ok(srv.port);
+            }
+        }
+    }
+
+    let lock = SERVER_START_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
+    let _guard = lock.lock().await;
+
+    // Re-check after acquiring startup lock
+    if let Ok(mut guard) = cell.lock() {
+        if let Some(srv) = guard.as_mut() {
+            if srv.model_path == model_path && srv.child.try_wait().ok().flatten().is_none() {
+                return Ok(srv.port);
+            }
+        }
+        if let Some(mut old) = guard.take() {
+            let _ = old.child.kill();
+            let _ = old.child.wait();
+        }
+    }
+
+    let server_exe = whisper_server_path();
+    if !server_exe.exists() {
+        return Err("whisper-server.exe not installed".to_string());
+    }
+    if !model_path.exists() {
+        return Err("Whisper model file missing".to_string());
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    drop(listener);
+
+    let threads = optimal_whisper_threads();
+    let mut cmd = Command::new(&server_exe);
+    cmd.arg("-m")
+        .arg(model_path)
+        .arg("--host")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("-t")
+        .arg(threads.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start local Whisper server: {}", e))?;
+
+    let client = http_client()?;
+    let probe_url = format!("http://127.0.0.1:{}/", port);
+    let deadline = Instant::now() + Duration::from_secs(45);
+
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("Local Whisper server exited early ({})", status));
+        }
+        if let Ok(resp) = client
+            .get(&probe_url)
+            .timeout(Duration::from_millis(800))
+            .send()
+            .await
+        {
+            if resp.status().as_u16() != 503 {
+                if let Ok(mut guard) = cell.lock() {
+                    *guard = Some(RunningWhisperServer {
+                        model_path: model_path.to_path_buf(),
+                        port,
+                        child,
+                    });
+                }
+                return Ok(port);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    Err("Timed out starting local Whisper server".to_string())
+}
 
 pub fn contains_arabic_script(text: &str) -> bool {
     text.chars().any(|c| {
@@ -72,7 +229,7 @@ pub async fn transcribe_samples(
             transcribe_windows_speech(&wav_bytes, &config.language_code).await
         }
         TranscriptionBackend::LocalWhisper => {
-            transcribe_local_whisper_cli(&wav_bytes, &config.language_code, &config.whisper_model).await
+            transcribe_local_whisper(&wav_bytes, &config.language_code, &config.whisper_model).await
         }
     }
 }
@@ -215,26 +372,99 @@ Write-Output $out.Trim()
     .map_err(|e| e.to_string())?
 }
 
-async fn transcribe_local_whisper_cli(
+async fn call_local_whisper_server(
+    wav_bytes: &[u8],
+    port: u16,
+    language_code: &str,
+) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct ServerResp {
+        text: Option<String>,
+    }
+
+    let client = http_client()?;
+    let url = format!("http://127.0.0.1:{}/inference", port);
+    let part = multipart::Part::bytes(wav_bytes.to_vec())
+        .file_name("audio.wav")
+        .mime_str("audio/wav")
+        .map_err(|e| e.to_string())?;
+    let form = multipart::Form::new()
+        .part("file", part)
+        .text("response_format", "json".to_string())
+        .text("temperature", "0.0".to_string())
+        .text("language", language_code.to_string());
+
+    let resp = client
+        .post(&url)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("Whisper server error: {}", e))?;
+    let status = resp.status();
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Whisper server HTTP {}", status.as_u16()));
+    }
+    if let Ok(decoded) = serde_json::from_slice::<ServerResp>(&bytes) {
+        return Ok(decoded.text.unwrap_or_default().trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+}
+
+async fn transcribe_local_whisper(
     wav_bytes: &[u8],
     language_code: &str,
     whisper_model_id: &str,
 ) -> Result<String, String> {
-    let exe = whisper_cli_path();
-    let preferred_model = model_file_path(whisper_model_id);
-    let legacy_model = local_models_dir().join("ggml-model.bin");
-    let model = if preferred_model.exists() {
-        preferred_model
-    } else {
-        legacy_model
-    };
-    if !Path::new(&exe).exists() || !Path::new(&model).exists() {
+    let Some(model_path) = resolve_local_model_path(whisper_model_id) else {
         return Err(
             "Selected Whisper model isn't downloaded yet. Click Download in Engine & Models."
                 .to_string(),
         );
+    };
+
+    let is_auto_or_hinglish = language_code == "auto" || is_hinglish_mode(language_code);
+    let lang = if is_auto_or_hinglish {
+        "auto".to_string()
+    } else {
+        language_code.to_string()
+    };
+
+    // Fast path: persistent warm whisper-server.exe (model stays loaded in RAM)
+    if whisper_server_path().exists() {
+        if let Ok(port) = ensure_whisper_server(&model_path).await {
+            if let Ok(primary) = call_local_whisper_server(wav_bytes, port, &lang).await {
+                if is_auto_or_hinglish && contains_arabic_script(&primary) {
+                    if let Ok(forced) = call_local_whisper_server(wav_bytes, port, "hi").await {
+                        if !forced.is_empty() && !contains_arabic_script(&forced) {
+                            return Ok(forced);
+                        }
+                    }
+                }
+                return Ok(primary);
+            }
+            // Server died mid-request — clean it up before fallback
+            shutdown_whisper_server();
+        }
     }
 
+    transcribe_local_whisper_cli(wav_bytes, language_code, &model_path).await
+}
+
+async fn transcribe_local_whisper_cli(
+    wav_bytes: &[u8],
+    language_code: &str,
+    model_path: &Path,
+) -> Result<String, String> {
+    let exe = whisper_cli_path();
+    if !exe.exists() || !model_path.exists() {
+        return Err(
+            "Local Whisper runtime or model isn't downloaded yet. Click Download in Engine & Models."
+                .to_string(),
+        );
+    }
+
+    let model = model_path.to_path_buf();
     let wav_copy = wav_bytes.to_vec();
     let is_auto_or_hinglish = language_code == "auto" || is_hinglish_mode(language_code);
     let lang = if is_auto_or_hinglish {
@@ -242,6 +472,7 @@ async fn transcribe_local_whisper_cli(
     } else {
         language_code.to_string()
     };
+    let threads = optimal_whisper_threads().to_string();
 
     tokio::task::spawn_blocking(move || {
         let tmp_path = std::env::temp_dir().join(format!("voxly-w-{}.wav", uuid::Uuid::new_v4()));
@@ -255,17 +486,58 @@ async fn transcribe_local_whisper_cli(
                 .arg(&tmp_path)
                 .arg("-l")
                 .arg(lang_arg)
-                .arg("-nt");
+                .arg("-t")
+                .arg(&threads)
+                .arg("-nt")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
-            let output = cmd.output().map_err(|e| e.to_string())?;
-            if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            let mut child = cmd.spawn().map_err(|e| format!("Whisper launch error: {}", e))?;
+            let out_handle = child.stdout.take().map(|mut pipe| {
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+                    buf
+                })
+            });
+            let err_handle = child.stderr.take().map(|mut pipe| {
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+                    buf
+                })
+            });
+
+            let deadline = Instant::now() + Duration::from_secs(28);
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break st,
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err("Local Whisper transcription timed out.".to_string());
+                        }
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
+
+            let stdout_bytes = out_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let stderr_bytes = err_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            if !status.success() {
+                return Err(String::from_utf8_lossy(&stderr_bytes).trim().to_string());
             }
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+            Ok(String::from_utf8_lossy(&stdout_bytes).trim().to_string())
         };
 
         let mut res = run_cli(&lang);

@@ -44,12 +44,20 @@ pub fn whisper_cli_path() -> std::path::PathBuf {
     local_models_dir().join("whisper-cli.exe")
 }
 
+pub fn whisper_server_path() -> std::path::PathBuf {
+    local_models_dir().join("whisper-server.exe")
+}
+
+pub fn has_local_whisper_runtime() -> bool {
+    whisper_cli_path().exists() && whisper_server_path().exists()
+}
+
 pub fn is_model_ready(model_id: &str) -> bool {
-    whisper_cli_path().exists() && model_file_path(model_id).exists()
+    (whisper_server_path().exists() || whisper_cli_path().exists()) && model_file_path(model_id).exists()
 }
 
 pub fn list_models_status() -> Vec<WhisperModelEntry> {
-    let cli_ok = whisper_cli_path().exists();
+    let runtime_ok = whisper_server_path().exists() || whisper_cli_path().exists();
     let dir = local_models_dir();
     whisper_model_catalog()
         .into_iter()
@@ -62,7 +70,7 @@ pub fn list_models_status() -> Vec<WhisperModelEntry> {
                 size_label: m.size_label,
                 description: m.description,
                 is_multilingual: m.is_multilingual,
-                downloaded: cli_ok && model_exists,
+                downloaded: runtime_ok && model_exists,
             }
         })
         .collect()
@@ -73,11 +81,108 @@ pub fn delete_model(model_id: &str) -> Result<(), String> {
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
-    let part = path.with_extension("bin.part");
+    let part = std::path::PathBuf::from(format!("{}.part", path.display()));
     if part.exists() {
         let _ = fs::remove_file(part);
     }
     Ok(())
+}
+
+fn parse_content_range_total(header_val: Option<&reqwest::header::HeaderValue>) -> Option<u64> {
+    let s = header_val?.to_str().ok()?;
+    let total_part = s.rsplit('/').next()?.trim();
+    if total_part == "*" {
+        return None;
+    }
+    total_part.parse::<u64>().ok()
+}
+
+fn rename_with_retry(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    if !src.exists() {
+        return Err(format!(
+            "Downloaded temporary model file missing at {} — please retry download.",
+            src.display()
+        ));
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut last_err = String::new();
+    for attempt in 0..5 {
+        if dst.exists() {
+            let _ = fs::remove_file(dst);
+        }
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = format!("Failed to finalize model file {}: {}", dst.display(), e);
+                std::thread::sleep(Duration::from_millis(120 * (attempt + 1) as u64));
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn ensure_whisper_runtime<F>(
+    models_dir: &std::path::Path,
+    on_progress: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(f64, String),
+{
+    if has_local_whisper_runtime() {
+        return Ok(());
+    }
+    crate::transcription::shutdown_whisper_server();
+
+    let client = reqwest::Client::builder()
+        .http1_only()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let (url, expected_sha) = if cfg!(target_arch = "aarch64") {
+        (WHISPER_ARM64_URL, WHISPER_ARM64_SHA256)
+    } else {
+        (WHISPER_X64_URL, WHISPER_X64_SHA256)
+    };
+
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        on_progress(
+            0.03,
+            if attempt == 0 {
+                "Downloading Whisper runtime…".to_string()
+            } else {
+                format!("Retrying Whisper runtime download ({}/3)…", attempt + 1)
+            },
+        );
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(zip_bytes) => {
+                    extract_safe_zip_filtered(&zip_bytes, expected_sha, "Release", models_dir, |rel| {
+                        let lower = rel.to_ascii_lowercase();
+                        !rel.contains('/')
+                            && (lower == "whisper-cli.exe"
+                                || lower == "whisper-server.exe"
+                                || lower.ends_with(".dll"))
+                    })?;
+                    if !whisper_cli_path().exists() && !whisper_server_path().exists() {
+                        return Err("Whisper runtime archive missing whisper executables.".to_string());
+                    }
+                    return Ok(());
+                }
+                Err(e) => last_err = format!("Runtime transfer interrupted: {}", e),
+            },
+            Ok(resp) => {
+                last_err = format!("Runtime download HTTP {}", resp.status().as_u16());
+            }
+            Err(e) => last_err = format!("Runtime download failed: {}", e),
+        }
+        tokio::time::sleep(Duration::from_secs(1 + attempt as u64)).await;
+    }
+    Err(last_err)
 }
 
 pub async fn ensure_whisper_cli_and_model<F>(model_id: &str, mut on_progress: F) -> Result<(), String>
@@ -85,33 +190,15 @@ where
     F: FnMut(f64, String),
 {
     let models_dir = local_models_dir();
-    fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&models_dir).map_err(|e| {
+        format!(
+            "Failed to create models folder ({}): {}",
+            models_dir.display(),
+            e
+        )
+    })?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    if !whisper_cli_path().exists() {
-        on_progress(0.03, "Downloading Whisper runtime…".to_string());
-        let (url, expected_sha) = if cfg!(target_arch = "aarch64") {
-            (WHISPER_ARM64_URL, WHISPER_ARM64_SHA256)
-        } else {
-            (WHISPER_X64_URL, WHISPER_X64_SHA256)
-        };
-        let resp = client.get(url).send().await.map_err(|e| format!("Runtime download failed: {}", e))?;
-        if !resp.status().is_success() {
-            return Err(format!("Runtime download HTTP {}", resp.status().as_u16()));
-        }
-        let zip_bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        extract_safe_zip_filtered(&zip_bytes, expected_sha, "Release", &models_dir, |rel| {
-            let lower = rel.to_ascii_lowercase();
-            !rel.contains('/') && (lower == "whisper-cli.exe" || lower.ends_with(".dll"))
-        })?;
-        if !whisper_cli_path().exists() {
-            return Err("Whisper runtime archive missing whisper-cli.exe".to_string());
-        }
-    }
+    ensure_whisper_runtime(&models_dir, &mut on_progress).await?;
 
     let info = find_whisper_model(model_id);
     let dest = models_dir.join(&info.filename);
@@ -120,43 +207,164 @@ where
         return Ok(());
     }
 
-    on_progress(0.10, format!("Downloading {} ({})…", info.short_label, info.size_label));
-    let mut resp = client
-        .get(&info.download_url)
-        .send()
-        .await
-        .map_err(|e| format!("Model download failed: {}", e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Model download HTTP {}", resp.status().as_u16()));
-    }
+    // HTTP/1.1 + connect/read timeouts (never cap total transfer time on 1.5 GB models)
+    let client = reqwest::Client::builder()
+        .http1_only()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
 
-    let total = resp.content_length().unwrap_or(0);
-    let tmp_path = dest.with_extension("bin.part");
-    let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
-    let mut downloaded: u64 = 0;
-    let mut last_pct: i32 = -1;
+    let tmp_path = std::path::PathBuf::from(format!("{}.part", dest.display()));
+    let max_attempts = 8usize;
+    let mut last_err = String::from("Model download failed");
 
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-        file.write_all(&chunk).map_err(|e| e.to_string())?;
-        downloaded += chunk.len() as u64;
-        if total > 0 {
-            let frac = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
-            let pct = (frac * 100.0) as i32;
-            if pct != last_pct && (pct % 2 == 0 || pct == 100) {
-                last_pct = pct;
-                on_progress(0.10 + frac * 0.90, format!("Downloading {} ({}%)…", info.short_label, pct));
+    for attempt in 0..max_attempts {
+        if let Some(parent) = tmp_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let existing_len = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+
+        if attempt == 0 && existing_len == 0 {
+            on_progress(
+                0.10,
+                format!("Downloading {} ({})…", info.short_label, info.size_label),
+            );
+        } else if attempt > 0 {
+            on_progress(
+                0.10,
+                format!(
+                    "Resuming {} (attempt {}/{})…",
+                    info.short_label,
+                    attempt + 1,
+                    max_attempts
+                ),
+            );
+        }
+
+        let mut req = client.get(&info.download_url);
+        if existing_len > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={}-", existing_len));
+        }
+
+        let mut resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("Model download connection error: {}", e);
+                tokio::time::sleep(Duration::from_secs(1 + (attempt as u64).min(5))).await;
+                continue;
+            }
+        };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            // Range offset exceeded or partial file corrupt — reset cleanly and retry from byte 0
+            let _ = fs::remove_file(&tmp_path);
+            last_err = "Server rejected resume offset; restarting cleanly".to_string();
+            continue;
+        }
+        if !status.is_success() {
+            last_err = format!("Model download HTTP {}", status.as_u16());
+            tokio::time::sleep(Duration::from_secs(1 + (attempt as u64).min(5))).await;
+            continue;
+        }
+
+        let (mut downloaded, total, mut file) = if status == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0 {
+            let total_size = parse_content_range_total(resp.headers().get(reqwest::header::CONTENT_RANGE))
+                .or_else(|| resp.content_length().map(|rem| existing_len + rem))
+                .unwrap_or(0);
+            let f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&tmp_path)
+                .map_err(|e| format!("Cannot resume {}: {}", tmp_path.display(), e))?;
+            (existing_len, total_size, f)
+        } else {
+            let total_size = resp.content_length().unwrap_or(0);
+            let f = fs::File::create(&tmp_path)
+                .map_err(|e| format!("Cannot create {}: {}", tmp_path.display(), e))?;
+            (0u64, total_size, f)
+        };
+
+        let mut last_pct: i32 = if total > 0 {
+            ((downloaded as f64 / total as f64) * 100.0) as i32
+        } else {
+            -1
+        };
+        let mut bytes_since_flush: usize = 0;
+        let mut stream_ok = true;
+
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    file.write_all(&chunk).map_err(|e| e.to_string())?;
+                    downloaded += chunk.len() as u64;
+                    bytes_since_flush += chunk.len();
+                    if bytes_since_flush >= 4 * 1024 * 1024 {
+                        let _ = file.flush();
+                        bytes_since_flush = 0;
+                    }
+                    if total > 0 {
+                        let frac = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
+                        let pct = (frac * 100.0) as i32;
+                        if pct != last_pct {
+                            last_pct = pct;
+                            on_progress(
+                                0.10 + frac * 0.90,
+                                format!("Downloading {} ({}%)…", info.short_label, pct),
+                            );
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    let _ = file.flush();
+                    last_err = format!("Model stream interrupted ({}): {}", info.short_label, e);
+                    stream_ok = false;
+                    break;
+                }
             }
         }
-    }
-    file.flush().map_err(|e| e.to_string())?;
-    drop(file);
 
-    if downloaded < 1_000_000 {
-        let _ = fs::remove_file(&tmp_path);
-        return Err("Downloaded model file was incomplete.".to_string());
+        let _ = file.flush();
+        let _ = file.sync_all();
+        drop(file);
+
+        if stream_ok && (total == 0 || downloaded >= total) && downloaded >= 1_000_000 {
+            rename_with_retry(&tmp_path, &dest)?;
+            on_progress(1.0, format!("{} ready", info.short_label));
+            return Ok(());
+        }
+        if stream_ok && total > 0 && downloaded < total {
+            last_err = format!(
+                "Incomplete transfer for {} ({}/{} bytes)",
+                info.short_label, downloaded, total
+            );
+        } else if stream_ok && downloaded < 1_000_000 {
+            let _ = fs::remove_file(&tmp_path);
+            return Err("Downloaded model file was incomplete.".to_string());
+        }
+
+        tokio::time::sleep(Duration::from_secs(1 + (attempt as u64).min(5))).await;
     }
 
-    fs::rename(&tmp_path, &dest).map_err(|e| e.to_string())?;
-    on_progress(1.0, format!("{} ready", info.short_label));
-    Ok(())
+    Err(format!(
+        "{}. Partial progress is saved — click Download again to resume.",
+        last_err
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::HeaderValue;
+
+    #[test]
+    fn parses_content_range_header_total() {
+        let hv = HeaderValue::from_static("bytes 1024-2047/1540096000");
+        assert_eq!(parse_content_range_total(Some(&hv)), Some(1_540_096_000));
+        let unknown = HeaderValue::from_static("bytes 0-100/*");
+        assert_eq!(parse_content_range_total(Some(&unknown)), None);
+        assert_eq!(parse_content_range_total(None), None);
+    }
 }

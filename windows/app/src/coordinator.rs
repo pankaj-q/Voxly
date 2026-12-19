@@ -2,15 +2,17 @@ use crate::model_manager::{
     delete_model as delete_local_model, ensure_whisper_cli_and_model, list_models_status,
     DownloadStatus, WhisperModelEntry,
 };
-use crate::transcription::{polish_with_cloud_llm, transcribe_samples};
+use crate::transcription::{
+    polish_with_cloud_llm, prewarm_local_whisper_server, shutdown_whisper_server, transcribe_samples,
+};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use voxly_audio::capture::AudioCapture;
 use voxly_audio::dsp::has_active_speech;
-use voxly_core::models::{AppConfig, CleanupMode, TranscriptRecord};
+use voxly_core::models::{AppConfig, CleanupMode, TranscriptRecord, TranscriptionBackend};
 use voxly_core::secrets::{load_secrets, save_secrets, ApiSecrets};
 use voxly_core::text_processor::{is_hinglish_mode, process_local_pipeline};
 use voxly_core::updater::{
@@ -61,11 +63,35 @@ pub struct AppCoordinator {
     hotkeys: Mutex<Option<HotkeyManager>>,
     is_listening: Arc<AtomicBool>,
     is_busy: Arc<AtomicBool>,
+    session_seq: Arc<AtomicU64>,
     chunk_texts: Arc<Mutex<Vec<String>>>,
     chunk_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     last_error: Mutex<Option<String>>,
     phase_label: Mutex<String>,
     download_status: Mutex<DownloadStatus>,
+}
+
+struct FinishCleanupGuard {
+    coord: Arc<AppCoordinator>,
+    session_id: u64,
+}
+
+impl Drop for FinishCleanupGuard {
+    fn drop(&mut self) {
+        if self.coord.session_seq.load(Ordering::SeqCst) == self.session_id {
+            self.coord.hud.set_phase(HudPhase::Hidden);
+            if let Ok(mut p) = self.coord.phase_label.lock() {
+                *p = "idle".to_string();
+            }
+            if let Ok(hk) = self.coord.hotkeys.lock() {
+                if let Some(h) = hk.as_ref() {
+                    h.reset_to_idle();
+                }
+            }
+            self.coord.is_busy.store(false, Ordering::SeqCst);
+            self.coord.emit_snapshot();
+        }
+    }
 }
 
 impl AppCoordinator {
@@ -83,6 +109,7 @@ impl AppCoordinator {
             hotkeys: Mutex::new(None),
             is_listening: Arc::new(AtomicBool::new(false)),
             is_busy: Arc::new(AtomicBool::new(false)),
+            session_seq: Arc::new(AtomicU64::new(0)),
             chunk_texts: Arc::new(Mutex::new(Vec::new())),
             chunk_worker: Mutex::new(None),
             last_error: Mutex::new(None),
@@ -103,6 +130,21 @@ impl AppCoordinator {
         });
         if let Ok(mut guard) = coordinator.hotkeys.lock() {
             *guard = Some(hk);
+        }
+
+        // Pre-warm audio capture & local Whisper server in the background for instant <5ms response
+        let mic_name = cfg.selected_mic_name.clone();
+        let cap_arc = Arc::clone(&coordinator.capture);
+        std::thread::spawn(move || {
+            if let Ok(mut cap) = cap_arc.lock() {
+                let _ = cap.prewarm(&mic_name);
+            }
+        });
+        if cfg.backend == TranscriptionBackend::LocalWhisper {
+            let model_id = cfg.whisper_model.clone();
+            coordinator.rt.spawn(async move {
+                prewarm_local_whisper_server(&model_id).await;
+            });
         }
 
         coordinator
@@ -185,6 +227,8 @@ impl AppCoordinator {
     pub fn toggle_manual_recording(self: &Arc<Self>) {
         if self.is_listening.load(Ordering::SeqCst) {
             self.finish_recording();
+        } else if self.is_busy.load(Ordering::SeqCst) {
+            self.cancel_recording();
         } else {
             self.start_recording(true);
         }
@@ -201,6 +245,16 @@ impl AppCoordinator {
         }
         if let Ok(mut err) = self.last_error.lock() {
             *err = None;
+        }
+
+        // Play start cue and display HUD immediately like macOS while pre-warmed mic flips on (<1ms)
+        self.hud.set_phase(HudPhase::Listening {
+            bars: [0.16, 0.24, 0.34, 0.24, 0.16],
+            hands_free,
+            style: cfg.indicator_style,
+        });
+        if cfg.play_sound_cues {
+            play_cue_by_name(&cfg.start_sound_name);
         }
 
         let start_res = self
@@ -222,14 +276,17 @@ impl AppCoordinator {
                 message: e,
                 is_error: true,
             });
+            let hud_clone = Arc::clone(&self.hud);
+            self.rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(2000)).await;
+                hud_clone.set_phase(HudPhase::Hidden);
+            });
             self.emit_snapshot();
             return;
         }
 
+        let session_id = self.session_seq.fetch_add(1, Ordering::SeqCst) + 1;
         self.is_listening.store(true, Ordering::SeqCst);
-        if cfg.play_sound_cues {
-            play_cue_by_name(&cfg.start_sound_name);
-        }
         if let Ok(mut p) = self.phase_label.lock() {
             *p = if hands_free {
                 "listening (locked)".to_string()
@@ -243,7 +300,9 @@ impl AppCoordinator {
         let coord = Arc::clone(self);
         let worker_handle = self.rt.spawn(async move {
             let mut tick_count = 0u64;
-            while coord.is_listening.load(Ordering::SeqCst) {
+            while coord.is_listening.load(Ordering::SeqCst)
+                && coord.session_seq.load(Ordering::SeqCst) == session_id
+            {
                 let bars = coord
                     .capture
                     .lock()
@@ -254,11 +313,15 @@ impl AppCoordinator {
                     .lock()
                     .map(|g| g.indicator_style)
                     .unwrap_or_default();
-                coord.hud.set_phase(HudPhase::Listening {
-                    bars,
-                    hands_free,
-                    style,
-                });
+                if coord.is_listening.load(Ordering::SeqCst)
+                    && coord.session_seq.load(Ordering::SeqCst) == session_id
+                {
+                    coord.hud.set_phase(HudPhase::Listening {
+                        bars,
+                        hands_free,
+                        style,
+                    });
+                }
 
                 tick_count += 1;
                 if tick_count % 10 == 0 {
@@ -271,9 +334,17 @@ impl AppCoordinator {
                         if has_active_speech(&chunk) {
                             let cfg_snap = coord.config.lock().map(|g| g.clone()).unwrap_or_default();
                             let sec_snap = coord.secrets.lock().map(|g| g.clone()).unwrap_or_default();
-                            if let Ok(txt) = transcribe_samples(&chunk, &cfg_snap, &sec_snap).await {
+                            if let Ok(Ok(txt)) = tokio::time::timeout(
+                                Duration::from_secs(25),
+                                transcribe_samples(&chunk, &cfg_snap, &sec_snap),
+                            )
+                            .await
+                            {
                                 let clean = txt.trim().to_string();
-                                if !clean.is_empty() {
+                                if !clean.is_empty()
+                                    && coord.session_seq.load(Ordering::SeqCst) == session_id
+                                    && coord.is_listening.load(Ordering::SeqCst)
+                                {
                                     if let Ok(mut list) = coord.chunk_texts.lock() {
                                         list.push(clean);
                                     }
@@ -293,7 +364,11 @@ impl AppCoordinator {
     }
 
     pub fn cancel_recording(&self) {
-        if !self.is_listening.swap(false, Ordering::SeqCst) {
+        self.session_seq.fetch_add(1, Ordering::SeqCst);
+        let was_listening = self.is_listening.swap(false, Ordering::SeqCst);
+        let was_busy = self.is_busy.swap(false, Ordering::SeqCst);
+        if !was_listening && !was_busy {
+            self.hud.set_phase(HudPhase::Hidden);
             return;
         }
         if let Ok(mut worker_guard) = self.chunk_worker.lock() {
@@ -303,6 +378,9 @@ impl AppCoordinator {
         }
         if let Ok(mut cap) = self.capture.lock() {
             cap.cancel();
+        }
+        if let Ok(mut chunks) = self.chunk_texts.lock() {
+            chunks.clear();
         }
         if let Ok(hk) = self.hotkeys.lock() {
             if let Some(h) = hk.as_ref() {
@@ -320,24 +398,27 @@ impl AppCoordinator {
         if !self.is_listening.swap(false, Ordering::SeqCst) {
             return;
         }
+        let session_id = self.session_seq.load(Ordering::SeqCst);
         self.is_busy.store(true, Ordering::SeqCst);
 
         let coord = Arc::clone(self);
         let worker_handle = self.chunk_worker.lock().ok().and_then(|mut g| g.take());
         self.rt.spawn(async move {
-            // Wait briefly for any active in-flight chunk transcription so middle speech isn't dropped
-            if let Some(handle) = worker_handle {
-                let _ = tokio::time::timeout(Duration::from_secs(12), handle).await;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _cleanup = FinishCleanupGuard {
+                coord: Arc::clone(&coord),
+                session_id,
+            };
+
+            let cfg = coord.config.lock().map(|g| g.clone()).unwrap_or_default();
+            let sec = coord.secrets.lock().map(|g| g.clone()).unwrap_or_default();
+
+            // Stop capture FIRST & play stop sound immediately upon key release (matching macOS)
+            tokio::time::sleep(Duration::from_millis(20)).await;
             let captured = coord
                 .capture
                 .lock()
                 .ok()
                 .map(|mut c| c.stop_tail());
-
-            let cfg = coord.config.lock().map(|g| g.clone()).unwrap_or_default();
-            let sec = coord.secrets.lock().map(|g| g.clone()).unwrap_or_default();
 
             if cfg.play_sound_cues {
                 play_cue_by_name(&cfg.stop_sound_name);
@@ -349,21 +430,19 @@ impl AppCoordinator {
             }
 
             let Some(cap) = captured else {
-                coord.hud.set_phase(HudPhase::Hidden);
-                coord.is_busy.store(false, Ordering::SeqCst);
                 return;
             };
 
             if cap.all_samples.len() <= 2000 || cap.duration_seconds < 0.12 {
-                coord.hud.set_phase(HudPhase::Hidden);
-                if let Ok(mut p) = coord.phase_label.lock() {
-                    *p = "idle".to_string();
+                if let Some(handle) = worker_handle {
+                    handle.abort();
                 }
-                coord.is_busy.store(false, Ordering::SeqCst);
-                coord.emit_snapshot();
                 return;
             }
 
+            if coord.session_seq.load(Ordering::SeqCst) != session_id {
+                return;
+            }
             coord.hud.set_phase(HudPhase::Transcribing {
                 style: cfg.indicator_style,
             });
@@ -372,38 +451,70 @@ impl AppCoordinator {
             }
             coord.emit_snapshot();
 
-            let prefix_chunks = coord
-                .chunk_texts
-                .lock()
-                .map(|mut l| std::mem::take(&mut *l))
-                .unwrap_or_default();
+            // Wait briefly for any in-flight chunk worker; if it stalls, fall back cleanly to all_samples
+            let mut chunk_timed_out = false;
+            if let Some(handle) = worker_handle {
+                if tokio::time::timeout(Duration::from_secs(8), handle).await.is_err() {
+                    chunk_timed_out = true;
+                }
+            }
+
+            if coord.session_seq.load(Ordering::SeqCst) != session_id {
+                return;
+            }
+
+            let prefix_chunks = if chunk_timed_out {
+                Vec::new()
+            } else {
+                coord
+                    .chunk_texts
+                    .lock()
+                    .map(|mut l| std::mem::take(&mut *l))
+                    .unwrap_or_default()
+            };
 
             let raw_res = if !prefix_chunks.is_empty() {
                 let mut parts = prefix_chunks;
                 if cap.tail_samples.len() > 1600 && has_active_speech(&cap.tail_samples) {
-                    match transcribe_samples(&cap.tail_samples, &cfg, &sec).await {
-                        Ok(tail) => {
+                    match tokio::time::timeout(
+                        Duration::from_secs(32),
+                        transcribe_samples(&cap.tail_samples, &cfg, &sec),
+                    )
+                    .await
+                    {
+                        Ok(Ok(tail)) => {
                             let clean = tail.trim().to_string();
                             if !clean.is_empty() {
                                 parts.push(clean);
                             }
                             Ok(parts.join(" "))
                         }
-                        Err(e) => Err(e),
+                        Ok(Err(e)) => Err(e),
+                        Err(_) => Err("Transcription timed out.".to_string()),
                     }
                 } else {
                     Ok(parts.join(" "))
                 }
             } else {
-                transcribe_samples(&cap.all_samples, &cfg, &sec).await
+                match tokio::time::timeout(
+                    Duration::from_secs(35),
+                    transcribe_samples(&cap.all_samples, &cfg, &sec),
+                )
+                .await
+                {
+                    Ok(res) => res,
+                    Err(_) => Err("Transcription timed out.".to_string()),
+                }
             };
+
+            if coord.session_seq.load(Ordering::SeqCst) != session_id {
+                return;
+            }
 
             match raw_res {
                 Ok(raw_text) => {
                     let trimmed = raw_text.trim().to_string();
-                    if trimmed.is_empty() {
-                        coord.hud.set_phase(HudPhase::Hidden);
-                    } else {
+                    if !trimmed.is_empty() {
                         let target_app = frontmost_app_name();
                         let rules_enabled = cfg.cleanup_mode != CleanupMode::Off;
                         let mut final_text = process_local_pipeline(
@@ -415,12 +526,15 @@ impl AppCoordinator {
                         );
 
                         if cfg.cleanup_mode == CleanupMode::CloudLLM {
-                            if let Some(polished) = polish_with_cloud_llm(
-                                &final_text,
-                                &target_app,
-                                is_hinglish_mode(&cfg.language_code),
-                                &cfg,
-                                &sec,
+                            if let Ok(Some(polished)) = tokio::time::timeout(
+                                Duration::from_secs(16),
+                                polish_with_cloud_llm(
+                                    &final_text,
+                                    &target_app,
+                                    is_hinglish_mode(&cfg.language_code),
+                                    &cfg,
+                                    &sec,
+                                ),
                             )
                             .await
                             {
@@ -464,7 +578,6 @@ impl AppCoordinator {
                                 }
                             }
                         }
-                        coord.hud.set_phase(HudPhase::Hidden);
                     }
                 }
                 Err(e) => {
@@ -475,22 +588,23 @@ impl AppCoordinator {
                         message: e,
                         is_error: true,
                     });
-                    tokio::time::sleep(Duration::from_millis(2200)).await;
-                    coord.hud.set_phase(HudPhase::Hidden);
+                    tokio::time::sleep(Duration::from_millis(1800)).await;
                 }
             }
-
-            if let Ok(mut p) = coord.phase_label.lock() {
-                *p = "idle".to_string();
-            }
-            coord.is_busy.store(false, Ordering::SeqCst);
-            coord.emit_snapshot();
         });
     }
 
     pub fn update_config(&self, next: AppConfig) -> Result<UiStateSnapshot, String> {
         let hotkey_preset = next.hotkey_preset;
         let trigger_mode = next.trigger_mode;
+        let prev = self.config.lock().map(|g| g.clone()).unwrap_or_default();
+        let mic_changed = prev.selected_mic_name != next.selected_mic_name;
+        let model_changed = prev.whisper_model != next.whisper_model;
+        let backend_changed = prev.backend != next.backend;
+        let next_mic = next.selected_mic_name.clone();
+        let next_model = next.whisper_model.clone();
+        let next_backend = next.backend;
+
         next.save()?;
         if let Ok(mut guard) = self.config.lock() {
             *guard = next;
@@ -498,6 +612,23 @@ impl AppCoordinator {
         if let Ok(hk) = self.hotkeys.lock() {
             if let Some(h) = hk.as_ref() {
                 h.reconfigure(hotkey_preset, trigger_mode);
+            }
+        }
+        if mic_changed {
+            let cap_arc = Arc::clone(&self.capture);
+            std::thread::spawn(move || {
+                if let Ok(mut cap) = cap_arc.lock() {
+                    let _ = cap.prewarm(&next_mic);
+                }
+            });
+        }
+        if backend_changed || model_changed {
+            if next_backend == TranscriptionBackend::LocalWhisper {
+                self.rt.spawn(async move {
+                    prewarm_local_whisper_server(&next_model).await;
+                });
+            } else {
+                shutdown_whisper_server();
             }
         }
         let snap = self.snapshot();
@@ -580,12 +711,19 @@ impl AppCoordinator {
             self.emit_snapshot();
             return Err(err);
         }
+        if self.config.lock().map(|g| g.backend).unwrap_or_default() == TranscriptionBackend::LocalWhisper {
+            let warm_id = model_id;
+            self.rt.spawn(async move {
+                prewarm_local_whisper_server(&warm_id).await;
+            });
+        }
         let snap = self.snapshot();
         self.emit_snapshot();
         Ok(snap)
     }
 
     pub fn delete_model_entry(&self, model_id: &str) -> Result<UiStateSnapshot, String> {
+        shutdown_whisper_server();
         delete_local_model(model_id)?;
         let snap = self.snapshot();
         self.emit_snapshot();

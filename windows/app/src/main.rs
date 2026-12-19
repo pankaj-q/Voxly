@@ -119,6 +119,7 @@ fn reveal_app_in_explorer() -> Result<(), String> {
 
 #[tauri::command]
 fn restart_app() -> Result<(), String> {
+    transcription::shutdown_whisper_server();
     restart_application()
 }
 
@@ -164,7 +165,10 @@ fn main() {
                             }
                         }
                         "toggle" => c.toggle_manual_recording(),
-                        "quit" => std::process::exit(0),
+                        "quit" => {
+                            transcription::shutdown_whisper_server();
+                            std::process::exit(0);
+                        }
                         _ => {}
                     }
                 })

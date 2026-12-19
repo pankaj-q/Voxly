@@ -18,6 +18,7 @@ pub fn play_wav_bytes(wav_bytes: &'static [u8]) {
 
 pub fn play_cue_by_name(choice: &str) {
     let bytes: Option<&'static [u8]> = match choice {
+        "bottle" => Some(include_bytes!("../assets/bottle.wav")),
         "kenney:click_004" => Some(include_bytes!("../../../../Sources/Voxly/Resources/Sounds/click_004.wav")),
         "kenney:click_003" => Some(include_bytes!("../../../../Sources/Voxly/Resources/Sounds/click_003.wav")),
         "kenney:click_001" => Some(include_bytes!("../../../../Sources/Voxly/Resources/Sounds/click_001.wav")),

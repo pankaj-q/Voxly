@@ -39,6 +39,9 @@ pub struct AudioCapture {
     shared: Arc<Mutex<SharedBuffer>>,
     capture_thread: Option<CaptureThread>,
     started_at: Option<Instant>,
+    is_capturing_flag: Arc<AtomicBool>,
+    thread_alive: Arc<AtomicBool>,
+    active_device: Option<String>,
 }
 
 impl Default for AudioCapture {
@@ -53,6 +56,9 @@ impl AudioCapture {
             shared: Arc::new(Mutex::new(SharedBuffer::default())),
             capture_thread: None,
             started_at: None,
+            is_capturing_flag: Arc::new(AtomicBool::new(false)),
+            thread_alive: Arc::new(AtomicBool::new(false)),
+            active_device: None,
         }
     }
 
@@ -71,19 +77,27 @@ impl AudioCapture {
         names
     }
 
-    pub fn start(&mut self, device_name: &str) -> Result<(), String> {
-        self.stop_stream_only();
-
+    /// Pre-opens and parks the WASAPI input stream so hotkey presses capture in <5 ms.
+    pub fn prewarm(&mut self, device_name: &str) -> Result<(), String> {
+        let norm_name = if device_name.is_empty() {
+            "default"
+        } else {
+            device_name
+        };
+        if self.capture_thread.is_some()
+            && self.active_device.as_deref() == Some(norm_name)
+            && self.thread_alive.load(Ordering::Acquire)
         {
-            let mut guard = self.shared.lock().map_err(|_| "Audio lock poisoned")?;
-            guard.samples.clear();
-            guard.chunk_cursor = 0;
-            guard.is_capturing = true;
-            guard.five_bands = [0.12; 5];
+            return Ok(());
         }
 
-        let dev_name = device_name.to_string();
+        self.stop_stream_only();
+        self.is_capturing_flag.store(false, Ordering::Release);
+
+        let dev_name = norm_name.to_string();
         let shared = Arc::clone(&self.shared);
+        let capturing_flag = Arc::clone(&self.is_capturing_flag);
+        let alive_flag = Arc::clone(&self.thread_alive);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop_flag);
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
@@ -118,6 +132,7 @@ impl AudioCapture {
                 let config: StreamConfig = supported.into();
 
                 let shared_cb = Arc::clone(&shared);
+                let cb_flag = Arc::clone(&capturing_flag);
                 let push_mono = move |mono: &[f32]| {
                     let resampled = resample_linear(mono, in_rate, TARGET_SAMPLE_RATE);
                     if resampled.is_empty() {
@@ -142,29 +157,49 @@ impl AudioCapture {
                     }
                 };
 
+                let err_alive_f32 = Arc::clone(&alive_flag);
+                let err_alive_i16 = Arc::clone(&alive_flag);
+                let err_alive_u16 = Arc::clone(&alive_flag);
+                let flag_f32 = Arc::clone(&cb_flag);
+                let flag_i16 = Arc::clone(&cb_flag);
+                let flag_u16 = Arc::clone(&cb_flag);
+
                 let stream_res = match sample_format {
                     SampleFormat::F32 => device.build_input_stream(
                         &config,
                         move |data: &[f32], _| {
+                            if !flag_f32.load(Ordering::Acquire) {
+                                return;
+                            }
                             let mono = downmix_to_mono_f32(data, channels);
                             push_mono(&mono);
                         },
-                        |_| {},
+                        move |_| {
+                            err_alive_f32.store(false, Ordering::Release);
+                        },
                         None,
                     ),
                     SampleFormat::I16 => device.build_input_stream(
                         &config,
                         move |data: &[i16], _| {
+                            if !flag_i16.load(Ordering::Acquire) {
+                                return;
+                            }
                             let floats: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
                             let mono = downmix_to_mono_f32(&floats, channels);
                             push_mono(&mono);
                         },
-                        |_| {},
+                        move |_| {
+                            err_alive_i16.store(false, Ordering::Release);
+                        },
                         None,
                     ),
                     SampleFormat::U16 => device.build_input_stream(
                         &config,
                         move |data: &[u16], _| {
+                            if !flag_u16.load(Ordering::Acquire) {
+                                return;
+                            }
                             let floats: Vec<f32> = data
                                 .iter()
                                 .map(|&s| (s as f32 / 32768.0) - 1.0)
@@ -172,7 +207,9 @@ impl AudioCapture {
                             let mono = downmix_to_mono_f32(&floats, channels);
                             push_mono(&mono);
                         },
-                        |_| {},
+                        move |_| {
+                            err_alive_u16.store(false, Ordering::Release);
+                        },
                         None,
                     ),
                     other => {
@@ -194,10 +231,12 @@ impl AudioCapture {
                     return;
                 }
 
+                alive_flag.store(true, Ordering::Release);
                 let _ = init_tx.send(Ok(()));
-                while !thread_stop.load(Ordering::Acquire) {
+                while !thread_stop.load(Ordering::Acquire) && alive_flag.load(Ordering::Acquire) {
                     std::thread::park_timeout(std::time::Duration::from_millis(250));
                 }
+                alive_flag.store(false, Ordering::Release);
                 drop(stream);
             })
             .map_err(|e| format!("Failed to spawn audio thread: {}", e))?;
@@ -208,7 +247,7 @@ impl AudioCapture {
                     stop_flag,
                     join: Some(join),
                 });
-                self.started_at = Some(Instant::now());
+                self.active_device = Some(norm_name.to_string());
                 Ok(())
             }
             Ok(Err(err)) => {
@@ -224,6 +263,21 @@ impl AudioCapture {
                 Err("Audio thread terminated unexpectedly".to_string())
             }
         }
+    }
+
+    pub fn start(&mut self, device_name: &str) -> Result<(), String> {
+        self.prewarm(device_name)?;
+
+        {
+            let mut guard = self.shared.lock().map_err(|_| "Audio lock poisoned")?;
+            guard.samples.clear();
+            guard.chunk_cursor = 0;
+            guard.is_capturing = true;
+            guard.five_bands = [0.12; 5];
+        }
+        self.is_capturing_flag.store(true, Ordering::Release);
+        self.started_at = Some(Instant::now());
+        Ok(())
     }
 
     pub fn five_band_levels(&self) -> [f32; 5] {
@@ -257,12 +311,12 @@ impl AudioCapture {
     }
 
     pub fn stop_tail(&mut self) -> CaptureResult {
+        self.is_capturing_flag.store(false, Ordering::Release);
         let duration = self
             .started_at
             .take()
             .map(|t| t.elapsed().as_secs_f64())
             .unwrap_or(0.0);
-        self.stop_stream_only();
 
         let (tail, all) = if let Ok(mut guard) = self.shared.lock() {
             guard.is_capturing = false;
@@ -274,6 +328,7 @@ impl AudioCapture {
                 all_s.clone()
             };
             guard.chunk_cursor = 0;
+            guard.five_bands = [0.12; 5];
             (tail_s, all_s)
         } else {
             (Vec::new(), Vec::new())
@@ -288,7 +343,7 @@ impl AudioCapture {
 
     pub fn cancel(&mut self) {
         self.started_at = None;
-        self.stop_stream_only();
+        self.is_capturing_flag.store(false, Ordering::Release);
         if let Ok(mut guard) = self.shared.lock() {
             guard.is_capturing = false;
             guard.samples.clear();
@@ -298,6 +353,9 @@ impl AudioCapture {
     }
 
     fn stop_stream_only(&mut self) {
+        self.is_capturing_flag.store(false, Ordering::Release);
+        self.thread_alive.store(false, Ordering::Release);
+        self.active_device = None;
         if let Some(mut handle) = self.capture_thread.take() {
             handle.stop_flag.store(true, Ordering::Release);
             if let Some(join) = handle.join.take() {

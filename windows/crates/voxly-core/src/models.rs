@@ -14,7 +14,7 @@ pub enum TranscriptionBackend {
 
 impl Default for TranscriptionBackend {
     fn default() -> Self {
-        Self::WindowsSpeech
+        Self::LocalWhisper
     }
 }
 
@@ -213,6 +213,8 @@ pub struct AppConfig {
     pub cloud_llm_base_url: String,
     pub cloud_llm_model: String,
     pub telemetry_enabled: bool,
+    #[serde(default)]
+    pub sound_defaults_v2_applied: bool,
     pub dictionary_entries: Vec<DictionaryEntry>,
     pub history: Vec<TranscriptRecord>,
 }
@@ -230,8 +232,8 @@ impl Default for AppConfig {
             play_sound_cues: true,
             ui_sound_effects_enabled: true,
             ui_sound_overrides: HashMap::new(),
-            start_sound_name: "kenney:click_004".to_string(),
-            stop_sound_name: "kenney:drop_002".to_string(),
+            start_sound_name: "bottle".to_string(),
+            stop_sound_name: "bottle".to_string(),
             sound_volume: 0.75,
             indicator_style: RecordingIndicatorStyle::Waveform5,
             restore_clipboard: true,
@@ -240,6 +242,7 @@ impl Default for AppConfig {
             cloud_llm_base_url: "https://api.groq.com/openai/v1/chat/completions".to_string(),
             cloud_llm_model: "llama-3.3-70b-versatile".to_string(),
             telemetry_enabled: true,
+            sound_defaults_v2_applied: true,
             dictionary_entries: vec![
                 DictionaryEntry {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -282,6 +285,16 @@ impl AppConfig {
             if let Ok(mut parsed) = serde_json::from_str::<Self>(&raw) {
                 if parsed.history.len() > 200 {
                     parsed.history.truncate(200);
+                }
+                if !parsed.sound_defaults_v2_applied {
+                    if parsed.start_sound_name == "kenney:click_004" || parsed.start_sound_name.is_empty() {
+                        parsed.start_sound_name = "bottle".to_string();
+                    }
+                    if parsed.stop_sound_name == "kenney:drop_002" || parsed.stop_sound_name.is_empty() {
+                        parsed.stop_sound_name = "bottle".to_string();
+                    }
+                    parsed.sound_defaults_v2_applied = true;
+                    let _ = parsed.save();
                 }
                 return parsed;
             }

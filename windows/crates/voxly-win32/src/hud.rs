@@ -61,10 +61,11 @@ mod win32_hud {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, PeekMessageW,
-        RegisterClassExW, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, MSG,
-        PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WNDCLASSEXW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, IsWindowVisible,
+        PeekMessageW, RegisterClassExW, ShowWindow, TranslateMessage, UpdateLayeredWindow,
+        HWND_TOPMOST, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
+        ULW_ALPHA, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP,
     };
 
     const HUD_W: i32 = 160;
@@ -138,7 +139,8 @@ mod win32_hud {
                 let phase = state.lock().map(|g| g.clone()).unwrap_or(HudPhase::Hidden);
                 match phase {
                     HudPhase::Hidden => {
-                        if visible {
+                        if visible || IsWindowVisible(hwnd) != 0 {
+                            render_layered_hud(hwnd, x, y, &HudPhase::Hidden, tick);
                             ShowWindow(hwnd, SW_HIDE);
                             visible = false;
                         }
