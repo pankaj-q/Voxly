@@ -200,8 +200,8 @@ final class AppSettings {
         self.playSoundCues = defaults.object(forKey: Keys.playSoundCues) as? Bool ?? true
         self.uiSoundEffectsEnabled = defaults.object(forKey: Keys.uiSoundEffectsEnabled) as? Bool ?? true
         self.uiSoundOverrides = defaults.dictionary(forKey: Keys.uiSoundOverrides) as? [String: String] ?? [:]
-        self.startSoundName = defaults.string(forKey: Keys.startSoundName) ?? "Tink"
-        self.stopSoundName = defaults.string(forKey: Keys.stopSoundName) ?? "Pop"
+        self.startSoundName = defaults.string(forKey: Keys.startSoundName) ?? "Bottle"
+        self.stopSoundName = defaults.string(forKey: Keys.stopSoundName) ?? "Bottle"
         let savedVol = defaults.object(forKey: Keys.soundVolume) as? Double
         self.soundVolume = savedVol ?? 0.75
         self.recordingIndicatorStyle = RecordingIndicatorStyle(
