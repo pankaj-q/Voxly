@@ -10,12 +10,15 @@
 [![npm](https://img.shields.io/npm/v/voxly?style=for-the-badge&logo=npm&color=CB3837)](https://www.npmjs.com/package/voxly)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563EB?style=for-the-badge)](LICENSE)
 
-*Inspired by Wispr Flow • Native Swift + CoreML on macOS • Rust + Win32 + WebView2 on Windows • Bilingual Hinglish*  
+*Inspired by Wispr Flow • Native Swift + CoreML on macOS • Rust + Win32 + Tauri v2 on Windows • Bilingual Hinglish*  
 *Works seamlessly in Claude, ChatGPT, OpenCode, Codex, Cursor, VS Code, Terminal, PowerShell, Arc, Chrome, Slack & Notes.*
 
 [Quick Start](#-quick-start) • [Features](#-features) • [Hinglish Mode](#-bilingual-hinglish--languages) • [CLI Commands](#-cli-reference) • [Permissions](#-first-run-permissions) • [Deployment](#-deploying--versioning)
 
 </div>
+
+> [!NOTE]
+> **What's New in v1.1.3:** Pre-warmed `<5ms` WASAPI mic capture + persistent warm local `whisper-server` on Windows for zero-lag dictation, resumable HTTP `Range` model downloads (`Large v3 Turbo` ~1.5 GB), deterministic HUD/hotkey reset safeguards, and identical **43 sound presets** (`Bottle` default + all 14 macOS system sounds + 28 Kenney SFX) across both macOS and Windows.
 
 ---
 
@@ -76,8 +79,8 @@ Or run without installing globally on either OS: `npx voxly`.
 <td width="50%" valign="top">
 
 ### 🧠 Local & Cloud AI Engines
-- **WhisperKit (Local CoreML GPU)** — 100% offline & private (`Tiny.en`, `Base`, `Small`, official 4-layer `Large v3 Turbo`)
-- **Apple Speech** — built-in macOS recognition with zero extra download
+- **WhisperKit (macOS CoreML GPU) & Persistent `whisper-server` (Windows)** — 100% offline & private (`Tiny.en`, `Base`, `Small`, official `Large v3 Turbo`) with pre-warmed mic capture and resumable `Range` downloads
+- **Built-in OS Engines** — Apple Speech (macOS) & Windows Speech (`System.Speech`)
 - **Groq & OpenAI Whisper** — optional ultra-fast cloud APIs with your own API key
 - **80 Hz HPF + RMS Audio Normalization** — crisp voice capture even over fan/keyboard noise
 
@@ -94,9 +97,9 @@ Or run without installing globally on either OS: `npx voxly`.
 </td>
 <td width="50%" valign="top">
 
-### 🎨 Floating HUD & Custom Sounds
-- **3 Luminous HUD Styles** — **5-Bar FFT Waveform**, **Glowing Orb**, or **Glowing Bar**
-- **Per-Action UI Sound Chooser** — 28 bundled **Kenney** interface sounds, macOS system cues, or your own `.wav`/`.mp3`/`.aiff` files
+### 🎨 Floating HUD & Cross-OS Sounds
+- **3 Luminous HUD Styles** — **5-Bar FFT Waveform**, **Glowing Orb**, or **Pulse Bar**
+- **Unified 43-Sound Library (macOS & Windows)** — **`Bottle`** default press/release cue, all **14 macOS sounds** (`Basso`–`Tink`), all **28 Kenney SFX**, plus `None (Silent)` (and custom audio files on macOS)
 - **Clipboard Safety** — restores your previous clipboard contents automatically after pasting
 
 </td>
@@ -159,7 +162,7 @@ Open **Voxly → Permissions** from the menu bar icon (`〰`) to grant:
 
 ## 🚀 Deploying & Versioning
 
-`package.json` is the single source of truth for version numbers across npm, `Info.plist` (`CFBundleShortVersionString` & monotonic `CFBundleVersion`), and the in-app **Check Updates** button.
+`package.json` is the single source of truth for version numbers across npm, macOS `Info.plist` (`CFBundleShortVersionString` & monotonic `CFBundleVersion`), Windows (`windows/Cargo.toml`, `windows/app/tauri.conf.json`, `windows/app/ui/index.html`), `website/`, and in-app **Check Updates**.
 
 ### Local Build & Self-Tests
 
@@ -224,14 +227,14 @@ export VOXLY_NOTARIZE_PROFILE="notarytool-profile"
 
 ## 🧱 Tech Stack
 
-- **Language & UI:** Swift 6.0 • SwiftUI • AppKit (`NSStatusItem`, `NSPanel`) • Metal / Accelerate (`vDSP`)
-- **Speech Engines:** [WhisperKit](https://github.com/argmaxinc/WhisperKit) CoreML • Apple `Speech` • Groq / OpenAI Whisper APIs
-- **Distribution:** Zero-dependency ESM Node CLI (`node >= 18`) • GitHub Actions CI • npm
+- **macOS App:** Swift 6.0 • SwiftUI • AppKit (`NSStatusItem`, `NSPanel`) • Metal / Accelerate (`vDSP`) • CoreML / [WhisperKit](https://github.com/argmaxinc/WhisperKit)
+- **Windows App:** Rust • Tauri v2 (WebView2) • Win32 (`WASAPI`, `WH_KEYBOARD_LL`, `SendInput`, `UpdateLayeredWindow`, DPAPI) • `whisper.cpp` (`whisper-server` / `whisper-cli`)
+- **Cloud & Distribution:** Groq / OpenAI Whisper APIs • Zero-dependency ESM Node CLI (`node >= 18`) • Ed25519 Signed Manifests • GitHub Actions CI • npm
 
 ---
 
 <div align="center">
 
-Built with ❤️ for fast, private Mac dictation • [MIT License](LICENSE)
+Built with ❤️ for fast, private macOS & Windows dictation • *Turn Your Voice Into Productivity.* • [MIT License](LICENSE)
 
 </div>
