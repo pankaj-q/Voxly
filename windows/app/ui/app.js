@@ -1,15 +1,47 @@
 const SOUND_PRESETS = [
-  { id: "bottle", label: "Bottle (Default)" },
-  { id: "kenney:click_004", label: "Crisp Start Click (click_004)" },
-  { id: "kenney:drop_002", label: "Soft Stop Drop (drop_002)" },
-  { id: "kenney:confirmation_002", label: "Success Chime (confirmation_002)" },
-  { id: "kenney:toggle_001", label: "Clean Switch Toggle (toggle_001)" },
-  { id: "kenney:bong_001", label: "Warm Bong (bong_001)" },
-  { id: "kenney:tick_001", label: "Subtle Tick (tick_001)" },
-  { id: "kenney:click_003", label: "Soft Click (click_003)" },
-  { id: "kenney:click_001", label: "Light Tap (click_001)" },
-  { id: "kenney:error_005", label: "Alert Tone (error_005)" },
-  { id: "none", label: "Silent (Off)" }
+  { id: "None", label: "None (Silent)" },
+  { id: "kenney:click_001", label: "Kenney Click Soft" },
+  { id: "kenney:click_002", label: "Kenney Click Crisp" },
+  { id: "kenney:click_003", label: "Kenney Click Tap" },
+  { id: "kenney:click_004", label: "Kenney Click Light" },
+  { id: "kenney:tick_001", label: "Kenney Tick Soft" },
+  { id: "kenney:tick_002", label: "Kenney Tick Crisp" },
+  { id: "kenney:tick_004", label: "Kenney Tick Deep" },
+  { id: "kenney:select_001", label: "Kenney Select Soft" },
+  { id: "kenney:select_002", label: "Kenney Select Pop" },
+  { id: "kenney:select_004", label: "Kenney Select Bright" },
+  { id: "kenney:switch_001", label: "Kenney Switch 1" },
+  { id: "kenney:switch_002", label: "Kenney Switch 2" },
+  { id: "kenney:switch_003", label: "Kenney Switch 3" },
+  { id: "kenney:toggle_001", label: "Kenney Toggle On" },
+  { id: "kenney:toggle_002", label: "Kenney Toggle Off" },
+  { id: "kenney:glass_001", label: "Kenney Glass 1" },
+  { id: "kenney:glass_002", label: "Kenney Glass 2" },
+  { id: "kenney:glass_004", label: "Kenney Glass 4" },
+  { id: "kenney:pluck_001", label: "Kenney Pluck 1" },
+  { id: "kenney:pluck_002", label: "Kenney Pluck 2" },
+  { id: "kenney:confirmation_002", label: "Kenney Confirm" },
+  { id: "kenney:drop_002", label: "Kenney Drop" },
+  { id: "kenney:open_001", label: "Kenney Open" },
+  { id: "kenney:close_001", label: "Kenney Close" },
+  { id: "kenney:back_003", label: "Kenney Back" },
+  { id: "kenney:maximize_004", label: "Kenney Maximize" },
+  { id: "kenney:bong_001", label: "Kenney Bong" },
+  { id: "kenney:error_005", label: "Kenney Alert" },
+  { id: "Basso", label: "Basso" },
+  { id: "Blow", label: "Blow" },
+  { id: "Bottle", label: "Bottle" },
+  { id: "Frog", label: "Frog" },
+  { id: "Funk", label: "Funk" },
+  { id: "Glass", label: "Glass" },
+  { id: "Hero", label: "Hero" },
+  { id: "Morse", label: "Morse" },
+  { id: "Ping", label: "Ping" },
+  { id: "Pop", label: "Pop" },
+  { id: "Purr", label: "Purr" },
+  { id: "Sosumi", label: "Sosumi" },
+  { id: "Submarine", label: "Submarine" },
+  { id: "Tink", label: "Tink" }
 ];
 
 const HOTKEY_SHORT = {
@@ -64,7 +96,13 @@ function populateSoundDropdown(selectEl, currentVal) {
     opt.textContent = item.label;
     selectEl.appendChild(opt);
   }
-  selectEl.value = currentVal || "bottle";
+  const normalized =
+    currentVal === "bottle"
+      ? "Bottle"
+      : currentVal === "none"
+        ? "None"
+        : currentVal || "Bottle";
+  selectEl.value = normalized;
 }
 
 function renderSidebarStatus(snap) {

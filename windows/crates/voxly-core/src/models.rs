@@ -232,8 +232,8 @@ impl Default for AppConfig {
             play_sound_cues: true,
             ui_sound_effects_enabled: true,
             ui_sound_overrides: HashMap::new(),
-            start_sound_name: "bottle".to_string(),
-            stop_sound_name: "bottle".to_string(),
+            start_sound_name: "Bottle".to_string(),
+            stop_sound_name: "Bottle".to_string(),
             sound_volume: 0.75,
             indicator_style: RecordingIndicatorStyle::Waveform5,
             restore_clipboard: true,
@@ -287,11 +287,17 @@ impl AppConfig {
                     parsed.history.truncate(200);
                 }
                 if !parsed.sound_defaults_v2_applied {
-                    if parsed.start_sound_name == "kenney:click_004" || parsed.start_sound_name.is_empty() {
-                        parsed.start_sound_name = "bottle".to_string();
+                    if parsed.start_sound_name == "kenney:click_004"
+                        || parsed.start_sound_name == "bottle"
+                        || parsed.start_sound_name.is_empty()
+                    {
+                        parsed.start_sound_name = "Bottle".to_string();
                     }
-                    if parsed.stop_sound_name == "kenney:drop_002" || parsed.stop_sound_name.is_empty() {
-                        parsed.stop_sound_name = "bottle".to_string();
+                    if parsed.stop_sound_name == "kenney:drop_002"
+                        || parsed.stop_sound_name == "bottle"
+                        || parsed.stop_sound_name.is_empty()
+                    {
+                        parsed.stop_sound_name = "Bottle".to_string();
                     }
                     parsed.sound_defaults_v2_applied = true;
                     let _ = parsed.save();
