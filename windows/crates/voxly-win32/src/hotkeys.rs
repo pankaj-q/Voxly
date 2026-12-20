@@ -241,8 +241,6 @@ mod win32_impl {
     struct HookContext {
         config: Arc<Mutex<HookConfig>>,
         state: Mutex<StateMachine>,
-        ctrl_down: AtomicBool,
-        alt_down: AtomicBool,
         tx: mpsc::Sender<HotkeyAction>,
     }
 
@@ -252,8 +250,6 @@ mod win32_impl {
         if let Some(cell) = HOOK_CTX.get() {
             if let Ok(guard) = cell.lock() {
                 if let Some(ctx) = guard.as_ref() {
-                    ctx.ctrl_down.store(false, Ordering::Release);
-                    ctx.alt_down.store(false, Ordering::Release);
                     if let Ok(mut sm) = ctx.state.lock() {
                         sm.reset();
                     }
@@ -273,29 +269,16 @@ mod win32_impl {
         }
     }
 
-    fn update_modifier_tracking(ctx: &HookContext, vk: u16, is_down: bool, is_up: bool) {
-        if !is_down && !is_up {
-            return;
-        }
-        if vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL {
-            ctx.ctrl_down.store(is_down, Ordering::Release);
-        } else if vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU {
-            ctx.alt_down.store(is_down, Ordering::Release);
-        }
-    }
-
-    fn modifiers_match(ctx: &HookContext, flags: u32, preset: HotkeyPreset) -> bool {
+    fn modifiers_match(flags: u32, preset: HotkeyPreset) -> bool {
         unsafe {
             match preset {
                 HotkeyPreset::CtrlSpace => {
-                    ctx.ctrl_down.load(Ordering::Acquire)
-                        || (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0
+                    (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0
                         || (GetAsyncKeyState(VK_LCONTROL as i32) as u16 & 0x8000) != 0
                         || (GetAsyncKeyState(VK_RCONTROL as i32) as u16 & 0x8000) != 0
                 }
                 HotkeyPreset::AltSpace => {
                     (flags & 0x20) != 0
-                        || ctx.alt_down.load(Ordering::Acquire)
                         || (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0
                         || (GetAsyncKeyState(VK_LMENU as i32) as u16 & 0x8000) != 0
                         || (GetAsyncKeyState(VK_RMENU as i32) as u16 & 0x8000) != 0
@@ -330,8 +313,6 @@ mod win32_impl {
                             let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
                             let vk = kb.vkCode as u16;
 
-                            update_modifier_tracking(ctx, vk, is_down, is_up);
-
                             if is_down && vk == VK_ESCAPE {
                                 if let Ok(mut sm) = ctx.state.lock() {
                                     if let Some(action) = sm.on_escape() {
@@ -340,7 +321,7 @@ mod win32_impl {
                                     }
                                 }
                             } else if matches_preset_key(vk, kb.flags, cfg.preset) {
-                                if is_down && modifiers_match(ctx, kb.flags, cfg.preset) {
+                                if is_down && modifiers_match(kb.flags, cfg.preset) {
                                     if let Ok(mut sm) = ctx.state.lock() {
                                         if let Some(action) = sm.on_hotkey_down(cfg.mode) {
                                             let _ = ctx.tx.send(action);
@@ -358,14 +339,14 @@ mod win32_impl {
                                         return 1;
                                     }
                                 } else if is_up {
-                                    let mut swallowed = false;
+                                    let mut was_pressed = false;
                                     if let Ok(mut sm) = ctx.state.lock() {
+                                        was_pressed = sm.is_pressed;
                                         if let Some(action) = sm.on_hotkey_up(cfg.mode) {
                                             let _ = ctx.tx.send(action);
-                                            swallowed = true;
                                         }
                                     }
-                                    if swallowed && cfg.preset == HotkeyPreset::RightAlt {
+                                    if was_pressed && cfg.preset == HotkeyPreset::RightAlt {
                                         return 1;
                                     }
                                 }
@@ -394,8 +375,6 @@ mod win32_impl {
         let ctx = Arc::new(HookContext {
             config,
             state: Mutex::new(StateMachine::new()),
-            ctrl_down: AtomicBool::new(false),
-            alt_down: AtomicBool::new(false),
             tx,
         });
         let cell = HOOK_CTX.get_or_init(|| Mutex::new(None));

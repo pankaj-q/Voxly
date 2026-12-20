@@ -239,7 +239,15 @@ impl AppCoordinator {
     }
 
     pub fn start_recording(self: &Arc<Self>, hands_free: bool) {
-        if self.is_listening.load(Ordering::SeqCst) || self.is_busy.load(Ordering::SeqCst) {
+        if self.is_listening.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.is_busy.load(Ordering::SeqCst) {
+            if let Ok(hk) = self.hotkeys.lock() {
+                if let Some(h) = hk.as_ref() {
+                    h.reset_to_idle();
+                }
+            }
             return;
         }
         let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();

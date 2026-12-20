@@ -1,5 +1,6 @@
 use crate::model_manager::{
-    ensure_whisper_runtime_installed, model_file_path, whisper_cli_path, whisper_server_path,
+    ensure_whisper_runtime_installed, is_valid_ggml_model, model_file_path, whisper_cli_path,
+    whisper_server_path,
 };
 use reqwest::multipart;
 use serde::{Deserialize, Serialize};
@@ -50,12 +51,13 @@ fn optimal_whisper_threads() -> usize {
 }
 
 fn resolve_local_model_path(whisper_model_id: &str) -> Option<PathBuf> {
+    let info = voxly_core::models::find_whisper_model(whisper_model_id);
     let preferred = model_file_path(whisper_model_id);
-    if preferred.exists() {
+    if is_valid_ggml_model(&preferred, info.expected_bytes) {
         return Some(preferred);
     }
     let legacy = local_models_dir().join("ggml-model.bin");
-    if legacy.exists() {
+    if is_valid_ggml_model(&legacy, 0) {
         return Some(legacy);
     }
     None
@@ -548,7 +550,18 @@ async fn transcribe_local_whisper_cli(
                 .and_then(|h| h.join().ok())
                 .unwrap_or_default();
             if !status.success() {
-                return Err(String::from_utf8_lossy(&stderr_bytes).trim().to_string());
+                let err_txt = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+                if err_txt.contains("invalid n_dims")
+                    || err_txt.contains("failed to load model")
+                    || err_txt.contains("failed to initialize whisper context")
+                {
+                    let _ = fs::remove_file(&model);
+                    return Err(
+                        "Corrupted Whisper model file was cleared. Open Engine & Models and click Download."
+                            .to_string(),
+                    );
+                }
+                return Err(err_txt);
             }
             Ok(String::from_utf8_lossy(&stdout_bytes).trim().to_string())
         };

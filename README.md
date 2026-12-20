@@ -18,7 +18,7 @@
 </div>
 
 > [!NOTE]
-> **What's New in v1.1.4:** Auto-installs persistent warm `whisper-server` with greedy `beam_size=1` / `best_of=1` decoding (`temperature_inc=0.0`) & smart chunking for fast Windows release transcription, reliable `WH_KEYBOARD_LL` hotkey switching & modifier tracking, instant download progress bars without mic polling, and unified **43 sound presets** (`Bottle` default + all 14 macOS system sounds + 28 Kenney SFX) across macOS and Windows.
+> **What's New in v1.1.5:** GGML header + exact-size model integrity checks (`lmgg` validation + automatic repair of corrupted downloads), fast 5-bit `Large v3 Turbo Q5` (~574 MB, ~3× faster on Windows CPU) with warm `whisper-server`, distinct **Waveform / Glowing Orb / Pulse Bar** Windows HUD styles, and reliable hotkey synchronization (`Ctrl+Space`, `Right Alt` swallow, zero sticky modifiers).
 
 ---
 

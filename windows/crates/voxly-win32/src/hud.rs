@@ -250,18 +250,19 @@ mod win32_hud {
             }
         }
 
-        // Draw 5-bar waveform inside capsule
-        let bars: [f32; 5] = match phase {
-            HudPhase::Listening { bars, .. } => *bars,
-            HudPhase::Transcribing { .. } => {
+        // Select active indicator style + waveform levels
+        let (style, bars, is_transcribing): (RecordingIndicatorStyle, [f32; 5], bool) = match phase {
+            HudPhase::Listening { bars, style, .. } => (*style, *bars, false),
+            HudPhase::Transcribing { style } => {
                 let t = tick as f32 * 0.22;
-                [
+                let shimmer = [
                     0.28 + 0.50 * (0.5 + 0.5 * (t).sin()),
                     0.28 + 0.50 * (0.5 + 0.5 * (t - 0.65).sin()),
                     0.28 + 0.50 * (0.5 + 0.5 * (t - 1.30).sin()),
                     0.28 + 0.50 * (0.5 + 0.5 * (t - 1.95).sin()),
                     0.28 + 0.50 * (0.5 + 0.5 * (t - 2.60).sin()),
-                ]
+                ];
+                (*style, shimmer, true)
             }
             HudPhase::Notice { is_error, .. } => {
                 let col = if *is_error {
@@ -283,28 +284,112 @@ mod win32_hud {
             HudPhase::Hidden => return,
         };
 
-        let bar_colors: [u32; 5] = [
-            0xFF_38_D9_FF,
-            0xFF_38_D9_FF,
-            0xFF_7A_75_FF,
-            0xFF_B8_61_FF,
-            0xFF_B8_61_FF,
-        ];
-        let bar_w = 7i32;
-        let gap = 7i32;
-        let total_w = bar_w * 5 + gap * 4;
-        let start_x = (HUD_W - total_w) / 2;
+        let mid_x = HUD_W / 2;
         let mid_y = HUD_H / 2;
+        let peak = bars.iter().copied().fold(0.12f32, f32::max).clamp(0.1, 1.0);
 
-        for (i, &lvl) in bars.iter().enumerate() {
-            let h = (6.0 + lvl.clamp(0.0, 1.0) * 26.0) as i32;
-            let bx = start_x + (i as i32) * (bar_w + gap);
-            let y0 = mid_y - h / 2;
-            let y1 = mid_y + h / 2;
-            for py in y0..=y1 {
-                for px in bx..(bx + bar_w) {
-                    if px > 0 && px < HUD_W && py > 0 && py < HUD_H {
-                        pixels[(py * HUD_W + px) as usize] = bar_colors[i];
+        match style {
+            RecordingIndicatorStyle::Waveform5 => {
+                let bar_colors: [u32; 5] = [
+                    0xFF_38_D9_FF,
+                    0xFF_38_D9_FF,
+                    0xFF_7A_75_FF,
+                    0xFF_B8_61_FF,
+                    0xFF_B8_61_FF,
+                ];
+                let bar_w = 7i32;
+                let gap = 7i32;
+                let total_w = bar_w * 5 + gap * 4;
+                let start_x = (HUD_W - total_w) / 2;
+
+                for (i, &lvl) in bars.iter().enumerate() {
+                    let h = (6.0 + lvl.clamp(0.0, 1.0) * 26.0) as i32;
+                    let bx = start_x + (i as i32) * (bar_w + gap);
+                    let y0 = mid_y - h / 2;
+                    let y1 = mid_y + h / 2;
+                    for py in y0..=y1 {
+                        for px in bx..(bx + bar_w) {
+                            if px > 0 && px < HUD_W && py > 0 && py < HUD_H {
+                                pixels[(py * HUD_W + px) as usize] = bar_colors[i];
+                            }
+                        }
+                    }
+                }
+            }
+            RecordingIndicatorStyle::GlowingOrb => {
+                let pulse = if is_transcribing {
+                    0.35 + 0.35 * (0.5 + 0.5 * (tick as f32 * 0.18).sin())
+                } else {
+                    peak
+                };
+                let core_r = 8.5 + pulse * 6.5;
+                let halo_r = core_r + 10.0;
+                let r_bound = halo_r.ceil() as i32;
+
+                for dy in -r_bound..=r_bound {
+                    for dx in -r_bound..=r_bound {
+                        let gx = mid_x + dx;
+                        let gy = mid_y + dy;
+                        if gx <= pad_x || gx >= HUD_W - pad_x || gy <= pad_y || gy >= HUD_H - pad_y {
+                            continue;
+                        }
+                        let dist = ((dx * dx + dy * dy) as f32).sqrt();
+                        if dist <= core_r {
+                            let frac = (dist / core_r).clamp(0.0, 1.0);
+                            let r = (56.0 + frac * (145.0 - 56.0)) as u32;
+                            let g = (225.0 - frac * (225.0 - 115.0)) as u32;
+                            let b = 255u32;
+                            pixels[(gy * HUD_W + gx) as usize] = (255 << 24) | (r << 16) | (g << 8) | b;
+                        } else if dist <= halo_r {
+                            let falloff = (1.0 - (dist - core_r) / (halo_r - core_r)).clamp(0.0, 1.0);
+                            let glow = falloff * falloff * 0.72;
+                            let idx = (gy * HUD_W + gx) as usize;
+                            let dst = pixels[idx];
+                            let dr = ((dst >> 16) & 0xFF) as f32;
+                            let dg = ((dst >> 8) & 0xFF) as f32;
+                            let db = (dst & 0xFF) as f32;
+                            let nr = (dr + (120.0 - dr) * glow).clamp(0.0, 255.0) as u32;
+                            let ng = (dg + (135.0 - dg) * glow).clamp(0.0, 255.0) as u32;
+                            let nb = (db + (255.0 - db) * glow).clamp(0.0, 255.0) as u32;
+                            pixels[idx] = (245 << 24) | (nr << 16) | (ng << 8) | nb;
+                        }
+                    }
+                }
+            }
+            RecordingIndicatorStyle::PulseBar => {
+                let pulse = if is_transcribing {
+                    0.3 + 0.55 * (0.5 + 0.5 * (tick as f32 * 0.22).sin())
+                } else {
+                    peak
+                };
+                let bar_w = (44.0 + pulse * 56.0) as i32;
+                let bar_h = (7.0 + pulse * 4.5) as i32;
+                let x0 = mid_x - bar_w / 2;
+                let x1 = x0 + bar_w;
+                let y0 = mid_y - bar_h / 2;
+                let y1 = y0 + bar_h;
+                let r_end = (bar_h as f32) * 0.5;
+
+                for py in (y0 - 3)..=(y1 + 3) {
+                    for px in (x0 - 3)..=(x1 + 3) {
+                        if px <= pad_x || px >= HUD_W - pad_x || py <= pad_y || py >= HUD_H - pad_y {
+                            continue;
+                        }
+                        let cx = px.clamp(x0 + r_end as i32, x1 - r_end as i32);
+                        let cy = mid_y;
+                        let in_bar = px >= x0
+                            && px < x1
+                            && py >= y0
+                            && py < y1
+                            && (((px - cx) as f32).hypot((py - cy) as f32) <= r_end
+                                || (px >= x0 + r_end as i32 && px <= x1 - r_end as i32));
+                        if in_bar {
+                            let frac = ((px - x0) as f32 / bar_w.max(1) as f32).clamp(0.0, 1.0);
+                            let r = (56.0 + frac * (184.0 - 56.0)) as u32;
+                            let g = (217.0 - frac * (217.0 - 97.0)) as u32;
+                            let b = 255u32;
+                            pixels[(py * HUD_W + px) as usize] = (255 << 24) | (r << 16) | (g << 8) | b;
+                        }
                     }
                 }
             }
