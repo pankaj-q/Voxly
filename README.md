@@ -18,7 +18,7 @@
 </div>
 
 > [!NOTE]
-> **What's New in v1.1.3:** Pre-warmed `<5ms` WASAPI mic capture + persistent warm local `whisper-server` on Windows for zero-lag dictation, resumable HTTP `Range` model downloads (`Large v3 Turbo` ~1.5 GB), deterministic HUD/hotkey reset safeguards, and identical **43 sound presets** (`Bottle` default + all 14 macOS system sounds + 28 Kenney SFX) across both macOS and Windows.
+> **What's New in v1.1.4:** Auto-installs persistent warm `whisper-server` with greedy `beam_size=1` / `best_of=1` decoding (`temperature_inc=0.0`) & smart chunking for fast Windows release transcription, reliable `WH_KEYBOARD_LL` hotkey switching & modifier tracking, instant download progress bars without mic polling, and unified **43 sound presets** (`Bottle` default + all 14 macOS system sounds + 28 Kenney SFX) across macOS and Windows.
 
 ---
 

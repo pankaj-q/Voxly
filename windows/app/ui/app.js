@@ -197,11 +197,24 @@ function renderModels(snap) {
     const actions = document.createElement("div");
     actions.className = "btn-row";
     if (isDownloading) {
-      const pct = Math.round((snap.downloadStatus.progress || 0) * 100);
-      const lbl = document.createElement("span");
-      lbl.className = "muted";
-      lbl.textContent = `${pct}%`;
-      actions.appendChild(lbl);
+      const pct = Math.max(2, Math.round((snap.downloadStatus.progress || 0) * 100));
+      const prog = document.createElement("div");
+      prog.className = "model-progress-wrap";
+      prog.dataset.downloadingModel = m.id;
+      const track = document.createElement("div");
+      track.className = "model-progress-track";
+      const bar = document.createElement("div");
+      bar.className = "model-progress-bar";
+      bar.id = `dl-bar-${m.id}`;
+      bar.style.width = `${pct}%`;
+      track.appendChild(bar);
+      const lbl = document.createElement("div");
+      lbl.className = "model-progress-label";
+      lbl.id = `dl-label-${m.id}`;
+      lbl.textContent = snap.downloadStatus.stageLabel || `${pct}%`;
+      prog.appendChild(track);
+      prog.appendChild(lbl);
+      actions.appendChild(prog);
     } else if (m.downloaded) {
       if (!isSelected) {
         const useBtn = document.createElement("button");
@@ -227,17 +240,9 @@ function renderModels(snap) {
       const dlBtn = document.createElement("button");
       dlBtn.type = "button";
       dlBtn.className = "btn btn-blue btn-sm";
-      dlBtn.textContent = "Download";
+      dlBtn.textContent = activeDl ? "Wait…" : "Download";
       dlBtn.disabled = Boolean(activeDl);
-      dlBtn.addEventListener("click", async () => {
-        try {
-          const updated = await invoke("download_model", { modelId: m.id });
-          renderSnapshot(updated);
-          showToast(`${m.shortLabel} downloaded & ready`);
-        } catch (err) {
-          showError(String(err));
-        }
-      });
+      dlBtn.addEventListener("click", () => startModelDownload(m.id, m.shortLabel));
       actions.appendChild(dlBtn);
     }
 
@@ -389,12 +394,30 @@ function renderSnapshot(snap) {
   renderSidebarStatus(snap);
   renderPermissions(snap);
 
-  // Home model download prompt banner
+  // Home model download prompt banner (stays visible with live progress while downloading)
   const selectedModel = (snap.models || []).find((m) => m.id === cfg.whisperModel);
-  const needsModel = cfg.backend === "localWhisper" && selectedModel && !selectedModel.downloaded && !snap.downloadStatus?.activeModelId;
-  document.getElementById("homeModelAlert").classList.toggle("hidden", !needsModel);
-  if (selectedModel) {
-    document.getElementById("homeModelAlertTitle").textContent = `Download local Whisper model (${selectedModel.shortLabel})`;
+  const isDownloadingActive = Boolean(snap.downloadStatus?.activeModelId);
+  const needsModel = cfg.backend === "localWhisper" && selectedModel && !selectedModel.downloaded;
+  document.getElementById("homeModelAlert").classList.toggle("hidden", !(needsModel || isDownloadingActive));
+  if (isDownloadingActive) {
+    const dlId = snap.downloadStatus.activeModelId;
+    const dlModel = (snap.models || []).find((m) => m.id === dlId);
+    const pct = Math.max(2, Math.round((snap.downloadStatus.progress || 0) * 100));
+    document.getElementById("homeModelAlertTitle").textContent = `Downloading ${dlModel?.shortLabel || dlId}…`;
+    document.getElementById("homeModelProgressWrap").classList.remove("hidden");
+    document.getElementById("homeModelProgressBar").style.width = `${pct}%`;
+    document.getElementById("homeModelProgressLabel").textContent = snap.downloadStatus.stageLabel || `${pct}%`;
+    const homeBtn = document.getElementById("homeDownloadModelBtn");
+    homeBtn.disabled = true;
+    homeBtn.textContent = `${pct}%`;
+  } else {
+    document.getElementById("homeModelProgressWrap").classList.add("hidden");
+    const homeBtn = document.getElementById("homeDownloadModelBtn");
+    homeBtn.disabled = false;
+    homeBtn.textContent = "Download Now";
+    if (selectedModel) {
+      document.getElementById("homeModelAlertTitle").textContent = `Download local Whisper model (${selectedModel.shortLabel})`;
+    }
   }
 
   // Segmented backend
@@ -464,6 +487,58 @@ function setKeyBadge(statusId, clearId, isSaved) {
   if (clr) clr.classList.toggle("hidden", !isSaved);
 }
 
+async function startModelDownload(modelId, shortLabel) {
+  if (!currentSnapshot || currentSnapshot.downloadStatus?.activeModelId) return;
+  showError("");
+  currentSnapshot.downloadStatus = {
+    activeModelId: modelId,
+    progress: 0.02,
+    stageLabel: `Starting ${shortLabel || modelId} download…`
+  };
+  renderSnapshot(currentSnapshot);
+  try {
+    const updated = await invoke("download_model", { modelId });
+    renderSnapshot(updated);
+    showToast(`${shortLabel || modelId} downloaded & ready`);
+  } catch (err) {
+    if (currentSnapshot) {
+      currentSnapshot.downloadStatus = { activeModelId: null, progress: 0, stageLabel: "" };
+      renderSnapshot(currentSnapshot);
+    }
+    showError(String(err));
+  }
+}
+
+function updateDownloadProgressUI(dlStatus) {
+  if (!currentSnapshot || !dlStatus) return;
+  currentSnapshot.downloadStatus = dlStatus;
+  renderSidebarStatus(currentSnapshot);
+
+  const id = dlStatus.activeModelId;
+  const pct = Math.max(2, Math.round((dlStatus.progress || 0) * 100));
+  const homeBar = document.getElementById("homeModelProgressBar");
+  const homeLbl = document.getElementById("homeModelProgressLabel");
+  const homeBtn = document.getElementById("homeDownloadModelBtn");
+  if (id) {
+    document.getElementById("homeModelAlert")?.classList.remove("hidden");
+    document.getElementById("homeModelProgressWrap")?.classList.remove("hidden");
+    if (homeBar) homeBar.style.width = `${pct}%`;
+    if (homeLbl) homeLbl.textContent = dlStatus.stageLabel || `${pct}%`;
+    if (homeBtn) {
+      homeBtn.disabled = true;
+      homeBtn.textContent = `${pct}%`;
+    }
+    const rowBar = document.getElementById(`dl-bar-${id}`);
+    const rowLbl = document.getElementById(`dl-label-${id}`);
+    if (rowBar && rowLbl) {
+      rowBar.style.width = `${pct}%`;
+      rowLbl.textContent = dlStatus.stageLabel || `${pct}%`;
+    } else {
+      renderModels(currentSnapshot);
+    }
+  }
+}
+
 async function autoSaveConfig(nextConfig) {
   try {
     const snap = await invoke("save_config", { config: nextConfig });
@@ -489,13 +564,11 @@ function bindEvents() {
   });
 
   document.getElementById("fixPermissionsBtn").addEventListener("click", () => switchTab("permissions"));
-  document.getElementById("homeDownloadModelBtn").addEventListener("click", async () => {
+  document.getElementById("homeDownloadModelBtn").addEventListener("click", () => {
     if (!currentSnapshot) return;
-    try {
-      renderSnapshot(await invoke("download_model", { modelId: currentSnapshot.config.whisperModel }));
-    } catch (err) {
-      showError(String(err));
-    }
+    const id = currentSnapshot.config.whisperModel;
+    const m = (currentSnapshot.models || []).find((x) => x.id === id);
+    startModelDownload(id, m?.shortLabel || id);
   });
 
   document.getElementById("toggleRecordBtn").addEventListener("click", async () => {
@@ -528,12 +601,8 @@ function bindEvents() {
     await autoSaveConfig(next);
   });
 
-  document.getElementById("switchSmallMultiBtn").addEventListener("click", async () => {
-    try {
-      renderSnapshot(await invoke("download_model", { modelId: "small" }));
-    } catch (err) {
-      showError(String(err));
-    }
+  document.getElementById("switchSmallMultiBtn").addEventListener("click", () => {
+    startModelDownload("small", "Small Multi");
   });
 
   document.querySelectorAll("#cleanupModeList .radio-row").forEach((row) => {
@@ -560,16 +629,20 @@ function bindEvents() {
   bindToggle("autoEnterToggle", "autoEnterAfterPaste");
   bindToggle("telemetryEnabledToggle", "telemetryEnabled");
 
-  const bindSelect = (id, key) => {
+  const bindSelect = (id, key, toastLabel) => {
     document.getElementById(id).addEventListener("change", async (e) => {
       if (!currentSnapshot) return;
       const next = structuredClone(currentSnapshot.config);
       next[key] = e.target.value;
       await autoSaveConfig(next);
+      if (toastLabel) {
+        const label = e.target.options?.[e.target.selectedIndex]?.text || e.target.value;
+        showToast(`${toastLabel}: ${label}`);
+      }
     });
   };
-  bindSelect("hotkeyPresetSelect", "hotkeyPreset");
-  bindSelect("triggerModeSelect", "triggerMode");
+  bindSelect("hotkeyPresetSelect", "hotkeyPreset", "Hotkey active");
+  bindSelect("triggerModeSelect", "triggerMode", "Trigger mode");
   bindSelect("micSelect", "selectedMicName");
   bindSelect("indicatorStyleSelect", "indicatorStyle");
 
@@ -761,6 +834,9 @@ async function init() {
   if (window.__TAURI__?.event?.listen) {
     window.__TAURI__.event.listen("voxly://state", (event) => {
       if (event?.payload) renderSnapshot(event.payload);
+    });
+    window.__TAURI__.event.listen("voxly://download-progress", (event) => {
+      if (event?.payload) updateDownloadProgressUI(event.payload);
     });
   }
 }

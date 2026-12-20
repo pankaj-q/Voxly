@@ -123,6 +123,13 @@ fn rename_with_retry(src: &std::path::Path, dst: &std::path::Path) -> Result<(),
     Err(last_err)
 }
 
+pub async fn ensure_whisper_runtime_installed() -> Result<(), String> {
+    let models_dir = local_models_dir();
+    fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
+    let mut noop = |_p: f64, _s: String| {};
+    ensure_whisper_runtime(&models_dir, &mut noop).await
+}
+
 async fn ensure_whisper_runtime<F>(
     models_dir: &std::path::Path,
     on_progress: &mut F,
@@ -151,7 +158,7 @@ where
     let mut last_err = String::new();
     for attempt in 0..3 {
         on_progress(
-            0.03,
+            0.02,
             if attempt == 0 {
                 "Downloading Whisper runtime…".to_string()
             } else {
@@ -159,8 +166,44 @@ where
             },
         );
         match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(zip_bytes) => {
+            Ok(mut resp) if resp.status().is_success() => {
+                let total = resp.content_length().unwrap_or(0);
+                let mut zip_bytes = if total > 0 {
+                    Vec::with_capacity(total as usize)
+                } else {
+                    Vec::new()
+                };
+                let mut last_pct: i32 = -1;
+                let mut stream_err: Option<String> = None;
+
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            zip_bytes.extend_from_slice(&chunk);
+                            if total > 0 {
+                                let frac = (zip_bytes.len() as f64 / total as f64).clamp(0.0, 1.0);
+                                let pct = (frac * 100.0) as i32;
+                                if pct != last_pct && (pct % 5 == 0 || pct == 100) {
+                                    last_pct = pct;
+                                    on_progress(
+                                        0.02 + frac * 0.07,
+                                        format!("Downloading Whisper runtime ({}%)…", pct),
+                                    );
+                                }
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            stream_err = Some(format!("Runtime transfer interrupted: {}", e));
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(err) = stream_err {
+                    last_err = err;
+                } else {
+                    on_progress(0.09, "Extracting Whisper runtime…".to_string());
                     extract_safe_zip_filtered(&zip_bytes, expected_sha, "Release", models_dir, |rel| {
                         let lower = rel.to_ascii_lowercase();
                         !rel.contains('/')
@@ -173,8 +216,7 @@ where
                     }
                     return Ok(());
                 }
-                Err(e) => last_err = format!("Runtime transfer interrupted: {}", e),
-            },
+            }
             Ok(resp) => {
                 last_err = format!("Runtime download HTTP {}", resp.status().as_u16());
             }

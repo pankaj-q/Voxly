@@ -1,4 +1,6 @@
-use crate::model_manager::{model_file_path, whisper_cli_path, whisper_server_path};
+use crate::model_manager::{
+    ensure_whisper_runtime_installed, model_file_path, whisper_cli_path, whisper_server_path,
+};
 use reqwest::multipart;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -43,7 +45,7 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
 
 fn optimal_whisper_threads() -> usize {
     std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 8))
+        .map(|n| n.get().clamp(2, 12))
         .unwrap_or(4)
 }
 
@@ -71,10 +73,13 @@ pub fn shutdown_whisper_server() {
 }
 
 pub async fn prewarm_local_whisper_server(whisper_model_id: &str) {
-    if !whisper_server_path().exists() {
+    let Some(model_path) = resolve_local_model_path(whisper_model_id) else {
         return;
+    };
+    if !whisper_server_path().exists() {
+        let _ = ensure_whisper_runtime_installed().await;
     }
-    if let Some(model_path) = resolve_local_model_path(whisper_model_id) {
+    if whisper_server_path().exists() {
         let _ = ensure_whisper_server(&model_path).await;
     }
 }
@@ -392,6 +397,10 @@ async fn call_local_whisper_server(
         .part("file", part)
         .text("response_format", "json".to_string())
         .text("temperature", "0.0".to_string())
+        .text("temperature_inc", "0.0".to_string())
+        .text("beam_size", "1".to_string())
+        .text("best_of", "1".to_string())
+        .text("no_timestamps", "true".to_string())
         .text("language", language_code.to_string());
 
     let resp = client
@@ -488,6 +497,10 @@ async fn transcribe_local_whisper_cli(
                 .arg(lang_arg)
                 .arg("-t")
                 .arg(&threads)
+                .arg("-bs")
+                .arg("1")
+                .arg("-bo")
+                .arg("1")
                 .arg("-nt")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());

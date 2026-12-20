@@ -208,6 +208,10 @@ impl AppCoordinator {
         let _ = self.app_handle.emit("voxly://state", snap);
     }
 
+    fn emit_download_progress(&self, status: &DownloadStatus) {
+        let _ = self.app_handle.emit("voxly://download-progress", status.clone());
+    }
+
     pub fn handle_hotkey_action(self: &Arc<Self>, action: HotkeyAction) {
         match action {
             HotkeyAction::StartRecording { hands_free } => self.start_recording(hands_free),
@@ -329,7 +333,7 @@ impl AppCoordinator {
                         .capture
                         .lock()
                         .ok()
-                        .and_then(|c| c.pop_ready_chunk(5.0, 12.0));
+                        .and_then(|c| c.pop_ready_chunk(9.0, 16.0));
                     if let Some(chunk) = ready {
                         if has_active_speech(&chunk) {
                             let cfg_snap = coord.config.lock().map(|g| g.clone()).unwrap_or_default();
@@ -454,7 +458,7 @@ impl AppCoordinator {
             // Wait briefly for any in-flight chunk worker; if it stalls, fall back cleanly to all_samples
             let mut chunk_timed_out = false;
             if let Some(handle) = worker_handle {
-                if tokio::time::timeout(Duration::from_secs(8), handle).await.is_err() {
+                if tokio::time::timeout(Duration::from_secs(3), handle).await.is_err() {
                     chunk_timed_out = true;
                 }
             }
@@ -680,22 +684,37 @@ impl AppCoordinator {
     }
 
     pub async fn download_model_async(self: &Arc<Self>, model_id: String) -> Result<UiStateSnapshot, String> {
+        if self
+            .download_status
+            .lock()
+            .ok()
+            .and_then(|dl| dl.active_model_id.clone())
+            .is_some()
+        {
+            return Err("A model download is already in progress.".to_string());
+        }
         let _ = self.select_model(model_id.clone());
+        let initial_dl = DownloadStatus {
+            active_model_id: Some(model_id.clone()),
+            progress: 0.02,
+            stage_label: "Preparing download…".to_string(),
+        };
         if let Ok(mut dl) = self.download_status.lock() {
-            dl.active_model_id = Some(model_id.clone());
-            dl.progress = 0.02;
-            dl.stage_label = "Preparing model download…".to_string();
+            *dl = initial_dl.clone();
         }
         self.emit_snapshot();
 
         let coord = Arc::clone(self);
         let res = ensure_whisper_cli_and_model(&model_id, |progress, label| {
+            let status = DownloadStatus {
+                active_model_id: Some(model_id.clone()),
+                progress,
+                stage_label: label,
+            };
             if let Ok(mut dl) = coord.download_status.lock() {
-                dl.active_model_id = Some(model_id.clone());
-                dl.progress = progress;
-                dl.stage_label = label;
+                *dl = status.clone();
             }
-            coord.emit_snapshot();
+            coord.emit_download_progress(&status);
         })
         .await;
 
