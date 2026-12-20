@@ -70,16 +70,17 @@ Or run without installing globally on either OS: `npx voxly`.
 <td width="50%" valign="top">
 
 ### 🎹 Instant Global Hotkeys
-- Choose **Fn (Globe)**, **Right `⌥`**, **Right `⌘`**, **`⌥Space`**, or **`⌃Space`**
+- **macOS:** **Fn (Globe)**, **Right `⌥`**, **Right `⌘`**, **`⌥Space`**, or **`⌃Space`**
+- **Windows:** **`Ctrl + Space`**, **Right `Alt`**, **Right `Ctrl`**, **`Alt + Space`**, **`F8`**, or **`F9`**
 - **Hold to Talk** — hold while speaking, release to transcribe & paste
-- **Double-Tap Lock** — double-tap for hands-free dictation (`Esc` cancels)
+- **Double-Tap Lock** — double-tap for hands-free dictation (`Esc` cancels anytime)
 - **Zero accidental sends** — pastes cleanly into your prompt box; *you* decide when to press Enter
 
 </td>
 <td width="50%" valign="top">
 
 ### 🧠 Local & Cloud AI Engines
-- **WhisperKit (macOS CoreML GPU) & Persistent `whisper-server` (Windows)** — 100% offline & private (`Tiny.en`, `Base`, `Small`, official `Large v3 Turbo`) with pre-warmed mic capture and resumable `Range` downloads
+- **WhisperKit (macOS CoreML GPU) & Warm `whisper-server` (Windows)** — 100% offline & private (`Tiny.en`, `Base`, `Small`, `Large v3 Turbo` — Q5 `~574 MB` on Windows, CoreML on macOS) with pre-warmed mic capture and resumable `Range` + GGML-verified downloads
 - **Built-in OS Engines** — Apple Speech (macOS) & Windows Speech (`System.Speech`)
 - **Groq & OpenAI Whisper** — optional ultra-fast cloud APIs with your own API key
 - **80 Hz HPF + RMS Audio Normalization** — crisp voice capture even over fan/keyboard noise
@@ -122,41 +123,46 @@ Speak naturally without switching keyboards or scripts:
 
 ## 🛠️ CLI Reference
 
-Manage Voxly anytime from your terminal via the `voxly` CLI:
+Manage Voxly anytime from your terminal or PowerShell via the `voxly` CLI:
 
 | Command | Action |
 |---|---|
-| `voxly` *(or `voxly start`)* | Ensures `Voxly.app` is installed/updated and launches it |
-| `voxly install [--dir <path>]` | Installs or repairs `Voxly.app` into `/Applications` (or `~/Applications`) |
-| `voxly status` | Displays CLI version, app bundle path, build number, and running PID |
-| `voxly doctor` | Verifies macOS version, Apple Silicon `arm64`, signature validity & permissions |
+| `voxly` *(or `voxly start`)* | Ensures `Voxly.app` (macOS) or `Voxly.exe` (Windows) is installed/updated and launches it |
+| `voxly install [--dir <path>] [--force]` | Installs or repairs Voxly into `/Applications` (macOS) or `%LOCALAPPDATA%\Voxly\app` (Windows) |
+| `voxly status` | Displays CLI version, installed app path, version, and running PID |
+| `voxly doctor` | Checks OS/architecture compatibility, Ed25519/binary integrity, and permissions |
 | `voxly update` | Upgrades `voxly` to the latest npm release (`npm install -g voxly@latest`) |
-| `voxly stop` | Gracefully quits the background Voxly process |
-| `voxly uninstall` | Stops Voxly and removes `Voxly.app` from Applications |
+| `voxly stop` | Gracefully quits the running Voxly background app |
+| `voxly uninstall` | Stops Voxly and removes the installed application binary |
 
 ---
 
 ## 🔐 First-Run Permissions
 
-Open **Voxly → Permissions** from the menu bar icon (`〰`) to grant:
-
+### macOS (`Voxly → Permissions`)
+Open the menu bar waveform icon (`〰`) → **Open Voxly → Permissions** to grant:
 1. **🎙️ Microphone** — captures voice input from your Mac or headset mic.
 2. **♿ Accessibility** — sends isolated `⌘V` keystrokes so transcribed text pastes cleanly into any app.
 3. **⌨️ Input Monitoring** — detects global `Fn` / `Right ⌥` / `Right ⌘` hotkeys across all apps.
 
 > [!TIP]
-> If you use **`Fn` (Globe)** as your hotkey, set **System Settings → Keyboard → *"Press 🌐 key to"* → *Do Nothing*** so macOS doesn't trigger the Emoji picker when holding `Fn`.
+> If you use **`Fn` (Globe)** on macOS, set **System Settings → Keyboard → *"Press 🌐 key to"* → *Do Nothing*** so macOS doesn't open the Emoji picker when holding `Fn`.
+
+### Windows (`Permissions` tab)
+1. **🎙️ Microphone Privacy** — verify microphone access is allowed in **Windows Privacy Settings** (1-click shortcut inside Voxly).
+2. **⌨️ Global Hotkey Hook (`WH_KEYBOARD_LL`)** — runs automatically without extra UAC setup; click **Restart Global Hook** if a third-party utility interrupts it.
+3. **📋 Clipboard Paste (`SendInput`)** — pastes cleanly into active apps (note: elevated Admin windows may require copying from clipboard or running at matching privilege).
 
 ---
 
 ## 📦 App Size Breakdown
 
-| Component | Size | Required? |
-|---|---|---|
-| **npm Download (`Voxly.app.tar.gz`)** | `3.5 MB` (`3.7 MB` package) | Yes |
-| **Installed App (`/Applications/Voxly.app`)** | `9.8 MB` | Yes |
-| **Apple Speech / Groq / OpenAI** | `0 MB` extra | Optional engine |
-| **WhisperKit Local Models** | `~75 MB` (`Tiny`) – `1.5 GB` (`Large v3 Turbo`) | Downloaded on demand |
+| Component | macOS | Windows (`x64` / `ARM64`) | Required? |
+|---|---|---|---|
+| **npm CLI Package** | Lightweight CLI (`manifest.json` + Ed25519 verifier) | Lightweight CLI (`manifest.json` + Ed25519 verifier) | Yes |
+| **Downloaded App Archive** | `Voxly-macos-arm64.tar.gz` (`~3.5 MB`) | `Voxly-windows-x64.zip` / `arm64.zip` | Downloaded once via signed manifest |
+| **Built-in Speech / Groq / OpenAI** | `0 MB` extra | `0 MB` extra | Optional engine |
+| **Local Whisper Models** | `~75 MB` (`Tiny`) – `~1.5 GB` (`Large v3 Turbo` CoreML) | `~75 MB` (`Tiny`) – `~574 MB` (`Large v3 Turbo Q5`) | Downloaded on demand |
 
 ---
 
@@ -167,8 +173,11 @@ Open **Voxly → Permissions** from the menu bar icon (`〰`) to grant:
 ### Local Build & Self-Tests
 
 ```bash
-# Run Swift core unit checks (26 checks)
+# Run Swift core unit checks (26 checks, macOS)
 swift run VoxlySelfTest
+
+# Run Rust workspace tests (Windows)
+cargo test --manifest-path windows/Cargo.toml --workspace --lib
 
 # Run Node CLI & cross-OS spec tests
 npm run test:cli
@@ -180,7 +189,7 @@ npm run test:spec
 
 ### Website Deployment (Vercel)
 
-Static landing & documentation pages live in [`website/`](website/) (`index.html`, `docs.html`, `styles.css`, `app.js`) with [`vercel.json`](vercel.json) pre-configured so Vercel deploys `website/` directly and skips the macOS-only `package.json` install:
+Static landing & documentation pages live in [`website/`](website/) (`index.html`, `docs.html`, `styles.css`, `app.js`) with [`vercel.json`](vercel.json) pre-configured so Vercel deploys `website/` directly and skips binary package install:
 
 ```bash
 # Deploy directly from CLI (after `npx vercel login`)
